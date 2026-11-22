@@ -1,12 +1,32 @@
 # NowWAP Secure acquisition and profile evidence
 
-The vendor's public Windows packages contain a dedicated WTLS server
-component and Class 2 certificate provisioning documentation. The
-newer component contains WTLS diagnostic labels for all three algorithms
-in the selected `wtls-lab` profile. Access to an enabled Secure evaluation
-and negotiation of the exact suite are open.
+The official NowWAP 2016.01.19 free trial installed and started the
+standard gateway in an isolated Windows XP clone. The running trial
+listened on ordinary WAP UDP ports 9200 and 9201. Both secure WAP ports
+stayed closed. The packages contain a dedicated WTLS component and
+Class 2 documentation. Access to an enabled Secure evaluation and
+negotiation of the exact suite are open.
 [NowWAP product page](https://nowsms.com/productinfo/now-wap-gateway) ·
 [wtls-lab profile](../README.md#L74)
+
+## Free trial run
+
+On November 21, 2026, the main vendor installer completed in the
+isolated UTM clone `NowWAP Trial Lab`. The application reported one day
+remaining in the trial on this guest and a license for 25 active users.
+The Service tab reported Active after enabling the documented service
+option. The trial ran with the installer defaults.
+[Service tab documentation](https://nowsms.com/download/NowWAP.pdf#page=6)
+
+`netstat -ano -p udp` showed ports 9200 and 9201 on both the guest's
+virtual NIC and its loopback address. `tasklist /fi "pid eq 396"`
+identified the owner of all four sockets as `wap3gxs.exe`. The complete
+UDP listener list had no entries for 9202 or 9203. These observations
+establish the standard gateway's behavior under the free trial.
+A Class 2 handshake and exact suite verification require an enabled
+WTLS service.
+[Secure WAP port assignments](https://www.iana.org/assignments/service-names-port-numbers?page=116) ·
+[Vendor note on separate WTLS licensing](https://support.nowsms.com/discus/messages/131/16207.html)
 
 ## Vendor distributions
 
@@ -29,8 +49,8 @@ contains an installer named `wapwtls.exe` with a WTLS member dated
 
 The SHA-256 values identify the inspected bytes. A read-only Ruflo
 review independently matched the installer and component hashes,
-certificate instructions, and diagnostic labels. The packages stayed
-outside Git and the inspection ran no vendor executables.
+certificate instructions, and diagnostic labels before the VM trial.
+The packages stayed outside Git.
 
 ## Class 2 and the target suite
 

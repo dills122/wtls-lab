@@ -88,6 +88,9 @@ pub fn run(config: Config) -> Result<()> {
                 .leaf
                 .ok_or("missing full handshake leaf fingerprint")?;
             driver.close()?;
+            if session.is_empty() {
+                return Err("gateway issued an empty session ID; resumption unavailable".into());
+            }
             // Bind while the old socket is alive, guaranteeing a distinct tuple.
             // Late authenticated close replies belong to the retired peer.
             let socket = UdpSocket::bind(bind)?;
@@ -290,6 +293,11 @@ impl Driver {
                         p.key_refresh,
                         hex(session),
                         session.len()
+                    );
+                    println!(
+                        "client=session-cache connection={} resumable={}",
+                        self.connection,
+                        !session.is_empty()
                     );
                     if let Some(leaf) = self.leaf {
                         println!(

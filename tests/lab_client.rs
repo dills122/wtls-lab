@@ -514,10 +514,10 @@ fn cli_help_validation_and_client_deadline_exit_codes() {
 }
 
 #[test]
-fn short_session_id_and_unsupported_server_selection_preserve_typed_errors() {
+fn unsupported_server_selection_preserves_typed_error() {
     let dir = Directory::new();
     identity(&dir, u32::MAX);
-    for (session, cipher) in [(&[7u8; 4][..], 6), (&[7u8; 8][..], 5)] {
+    for (session, cipher) in [(&[7u8; 8][..], 5), (&[7u8; 9][..], 6)] {
         let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
@@ -568,9 +568,6 @@ fn short_session_id_and_unsupported_server_selection_preserve_typed_errors() {
             "{}",
             result.2
         );
-        if session.len() == 4 {
-            assert!(result.1.contains("session-id-len=4 evidence=unverified"));
-        }
         assert!(!result.1.contains("client=established"));
     }
 }
@@ -725,3 +722,6 @@ fn scripted_peer_exercises_invoke_retry_tid_verification_and_duplicate_result_ac
     assert_eq!(result.1.matches("wtp=result ").count(), 1);
     assert!(result.1.contains("wtp=repeat-result"));
 }
+
+#[path = "lab_client/session_peer.rs"]
+mod session_peer;

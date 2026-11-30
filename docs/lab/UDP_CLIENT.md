@@ -17,7 +17,7 @@ Only the public `ca.wtls` is needed by the client. Keep private keys private.
 
 ```sh
 target/debug/wtls-udp-lab generate --out-dir /tmp/wtls-client-identity \
-  --subject gateway.lab.invalid
+  --leaf-bits 1024 --ca-bits 2048 --subject gateway.lab.invalid
 
 target/debug/wtls-udp-lab \
   --listen 127.0.0.1:9203 --no-stdin \
@@ -32,6 +32,14 @@ and its validity, then uses that CA's key and subject in
 `ResumableClient::provisioned`. The library independently verifies the leaf's
 issuer, signature, subject, validity and Finished. PEM/X.509 roots are outside
 this tool's format.
+
+The explicit 1024-bit leaf selection emits the generator's legacy-lab warning;
+both key sizes default to 2048 if unspecified. The generator writes four files
+without overwriting: `ca.wtls` (public self-signed binary native WTLS RSA CA),
+`leaf.wtls` (public binary native WTLS RSA leaf signed by that CA), `ca-key.pem`
+and `leaf-key.pem` (unencrypted PKCS#1 RSA PEM private keys). All generated
+files have mode 0600 on Unix. The client takes **`ca.wtls`**, never a PEM key
+or the leaf as its provisioned root. The output directory must be new/empty.
 
 ## Fetch repeatedly on one protected connection
 
@@ -95,9 +103,13 @@ separately to library handshake flights and each WTP transaction.
 omission uses current Unix time at each handshake. Retry/deadline timers use
 one monotonic clock across the run.
 
-The library's `SessionId` remains `[u8; 8]`. A short ServerHello ID is logged
-with its observed length, then rejected with the existing typed
-`UnsupportedProfile` error. The client does not pad or rewrite it.
+Session IDs retain their exact binary bytes and length (0..8). Nonempty short
+IDs can resume without padding or truncation. An empty server ID permits a
+full fetch but is not cached: evidence reports `resumable=false`, and `resume`
+closes the first connection and fails with an explicit unavailable-session
+message. IDs longer than eight bytes remain unsupported. Production Rust
+servers still issue eight random bytes; the executable tests use a handcrafted
+selected-ID test peer to check every short length and the empty-ID case.
 
 ## Plain UDP backend
 
@@ -135,6 +147,7 @@ client=start local=... gateway=... ca-sha256=... clock=...
 client=offer connection=1 session-id= session-id-len=0 key-exchange=8 cipher=6 mac=3 compression=0 sequence-mode=2 key-refresh=3
 client=server-hello connection=1 session-id=... session-id-len=8 evidence=unverified
 client=established connection=1 handshake=Full key-exchange=8 cipher=6 mac=3 ... server-finished=verified-by-library client-finished=sent remote-client-finished-verification=unobservable
+client=session-cache connection=1 resumable=true
 client=certificate connection=1 leaf-sha256=... verification=library
 record connection=1 direction=sent sequence=8 type=application-data cipher=current evidence=envelope
 wtp=result connection=1 request=... tid=... status=0x20 body-bytes=... body-sha256=... validation=passed ack=sent ... records-sent=... records-received=...
@@ -173,6 +186,60 @@ Both tools return 0 on success/help, 2 for invalid arguments, and 1 for runtime
 IO, protocol, expectation, retry or deadline failure. Client runtime errors
 go to stderr as `client=error reason=... typed=...`, retaining library errors.
 `--help` lists the complete CLI.
+
+## Copy-ready run and capture commands
+
+Run this from the repository root. Keep the selected gateway/cache alive
+between the two client invocations. The gateway must serve `leaf.wtls` with
+`leaf-key.pem`, and forward its decrypted datagrams to the backend listener.
+Configure that gateway separately; the commands below create no gateway.
+Each trace path must be new because capture creation is exclusive.
+
+```sh
+set -o pipefail
+cargo build --locked --offline --bins
+LAB_DIR="$(mktemp -d /tmp/wtls-client-identity.XXXXXX)"
+EVIDENCE_DIR="$(mktemp -d /tmp/wtls-client-evidence.XXXXXX)"
+
+target/debug/wtls-udp-lab generate --out-dir "$LAB_DIR" \
+  --leaf-bits 1024 --ca-bits 2048 --subject gateway.lab.invalid \
+  2>&1 | tee "$EVIDENCE_DIR/identity.log"
+
+target/debug/wtls-udp-backend --listen 127.0.0.1:9201 --deadline-ms 180000 \
+  > "$EVIDENCE_DIR/backend.log" 2>&1 &
+backend_pid=$!
+
+target/debug/wtls-udp-client fetch 40 \
+  --gateway 127.0.0.1:9203 --ca-cert "$LAB_DIR/ca.wtls" \
+  --expected-subject gateway.lab.invalid --url http://lab.invalid/page \
+  --timeout-ms 1000 --retries 3 --deadline-ms 60000 \
+  --trace "$EVIDENCE_DIR/fetch-40.trace" \
+  2>&1 | tee "$EVIDENCE_DIR/fetch-40.log"
+
+target/debug/wtls-udp-client resume \
+  --gateway 127.0.0.1:9203 --ca-cert "$LAB_DIR/ca.wtls" \
+  --expected-subject gateway.lab.invalid --url http://lab.invalid/page \
+  --timeout-ms 1000 --retries 3 --deadline-ms 60000 \
+  --trace "$EVIDENCE_DIR/resume.trace" \
+  2>&1 | tee "$EVIDENCE_DIR/resume.log"
+
+target/debug/wtls-inspect --timeline "$EVIDENCE_DIR/fetch-40.trace" \
+  > "$EVIDENCE_DIR/fetch-40.timeline" 2>&1
+target/debug/wtls-inspect --timeline "$EVIDENCE_DIR/resume.trace" \
+  > "$EVIDENCE_DIR/resume.timeline" 2>&1
+
+kill "$backend_pid"
+wait "$backend_pid" || true
+```
+
+The pipeline setting preserves nonzero client exit codes while copying output
+to the console and log. Check each command's exit status. Save the gateway's
+own Finished-verification evidence alongside these files. Public fingerprints,
+suite IDs, session ID hex/length, per-request TIDs/results/counters, both
+directions' record sequence numbers, and the local Finished verification flag
+are in the client logs. `backend.log` supplies separate received-Ack evidence.
+Do not use `--expect-counter` across these two runs unless the backend counter
+context is reset appropriately; its counter may already have advanced by 40.
 
 ## Host verification
 

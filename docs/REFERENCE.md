@@ -208,7 +208,22 @@ writes `ca.wtls`, `leaf.wtls`, `ca-key.pem`, and `leaf-key.pem`; keys have Unix
 mode `0600`. Keep private files out of Git. The default inclusive validity
 window is now minus 60 seconds through now plus 24 hours. Override either
 endpoint with `--not-before UNIX_SECONDS` / `--not-after UNIX_SECONDS` (u32),
-and names with `--issuer` / `--subject`. The default root name contains
+and names with `--issuer` / `--subject`. Both keys default to 2048-bit RSA.
+Generator-only `--leaf-bits 1024|2048` and `--ca-bits 1024|2048|4096` select
+explicit sizes; other sizes are rejected. Selecting 1024 for either key prints
+`warning: 1024-bit RSA is weak; use only for lab interop with legacy peers.`
+Use `--leaf-bits 1024` only when a historical peer's fixed-width key handling
+requires it; the default remains 2048. For example, a disposable interop pair
+with a 2048-bit CA and 1024-bit leaf:
+
+```sh
+cargo run --locked --offline --bin wtls-udp-lab -- generate \
+  --out-dir /tmp/wtls-legacy-enrollment --leaf-bits 1024
+```
+
+This option has host-test coverage for the strict full → resumed → full
+protected-echo lifecycle. It does not establish a new historical-peer run.
+The default root name contains
 `ca.lab.invalid` and `T=ca`; its exact subject becomes the leaf's issuer.
 
 ```sh

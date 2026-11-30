@@ -48,6 +48,10 @@ and reaps the child. A separate test checks automatic one-second expiry with
 a generous deadline. Both tests kill and reap children on panic. Directory
 regressions cover symlink suffixes and replacement of the output path after
 validation; child files stay attached to the originally opened directory.
+Both fixed-clock UDP and executable lifecycle tests cover an explicitly
+selected 1024-bit leaf with a provisioned CA. Executable tests assert that
+no size options still generate 2048-bit CA/leaf keys and print no weak-key
+warning; selecting a 1024-bit leaf or CA prints the required warning.
 
 ```sh
 cargo test --locked --offline --bin wtls-udp-lab
@@ -75,7 +79,14 @@ cargo run --locked --offline --bin wtls-udp-lab -- \
   --listen 127.0.0.1:9203 --enroll-listen 127.0.0.1:9201 --duration-secs 1800
 ```
 
-The generator refuses overwrite and writes `0600` keys. For a guest with a
+The generator refuses overwrite and writes `0600` keys. Both RSA keys default
+to 2048 bits. For a legacy peer that requires a fixed-width 1024-bit leaf,
+explicitly add `--leaf-bits 1024` to `generate`; `--leaf-bits` accepts only
+1024 or 2048, and `--ca-bits` accepts only 1024, 2048 or 4096. Selecting 1024
+for either key prints a weak-RSA warning for legacy lab interop. The same
+strict handshake, echo and resumed lifecycle tests must pass for that pair;
+this does not claim a live historical-gateway or BlackBerry rerun.
+For a guest with a
 period clock, explicitly set `--not-before` and `--not-after` Unix timestamps
 covering both host and guest validation times. Fetch the **public** CA on clear
 UDP 9201, compare the complete root thumbprint with the generated public

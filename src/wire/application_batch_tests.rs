@@ -256,7 +256,7 @@ impl PendingFullFlight {
         let mut server = servers.peer(NOW).unwrap();
         let offer = send(&client.start(0).unwrap());
         let hello = send(&server.receive(&offer, 1).unwrap());
-        let session_id = SessionId(
+        let session_id = SessionId::from_array(
             decode_server_hello(crate::decode_record(&hello).unwrap().fragment)
                 .unwrap()
                 .session_id

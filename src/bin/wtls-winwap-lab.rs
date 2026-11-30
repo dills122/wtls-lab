@@ -248,7 +248,10 @@ mod tests {
     #[test]
     fn observes_clear_offers_even_when_legacy_negotiation_rejects_them() {
         let raw_id = [0, 0xff, 0x80, 1, 0, 2, 0xfe, 3];
-        for (resume, expected) in [(None, &[][..]), (Some(SessionId(raw_id)), &raw_id)] {
+        for (resume, expected) in [
+            (None, &[][..]),
+            (Some(SessionId::from_array(raw_id)), &raw_id),
+        ] {
             let hello = encode_handshake(&Message::ClientHello {
                 random: [1; 16],
                 resume,

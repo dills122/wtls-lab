@@ -89,7 +89,7 @@ fn anonymous_server_requires_the_offered_legacy_suite() {
     use wtls_lab::wire::{WireError, encode_handshake};
     use wtls_lab::{CipherSpec, LengthForm, encode_datagram};
 
-    for resume in [None, Some(SessionId(*b"old-sess"))] {
+    for resume in [None, Some(SessionId::from_array(*b"old-sess"))] {
         let offer = encode_handshake(&Message::ClientHello {
             random: [1; 16],
             resume,

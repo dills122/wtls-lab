@@ -88,13 +88,13 @@ fn resume(
     let records = crate::decode_datagram(send(&offer)).unwrap();
     assert_eq!(
         decode_client_hello(records[0].fragment).unwrap().session_id,
-        id.0
+        id.as_bytes()
     );
     let flight = server.receive(send(&offer), at + 1).unwrap();
     let records = crate::decode_datagram(send(&flight)).unwrap();
     assert_eq!(
         decode_server_hello(records[0].fragment).unwrap().session_id,
-        id.0
+        id.as_bytes()
     );
     let actions = client.receive(send(&flight), at + 2).unwrap();
     assert!(actions.contains(&WireAction::Established(HandshakeKind::Resumed)));

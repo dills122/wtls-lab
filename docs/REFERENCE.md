@@ -90,6 +90,25 @@ The echo tests exchange only in-memory datagrams and generate their own lab RSA 
 
 The opt-in `ResumableServer` and `ResumableClient` contexts support abbreviated wire handshakes for this authenticated profile. Each new connection derives keys from fresh hello randoms and the cached master secret. The [cache design](WIRE_SESSION_RESUMPTION.md) describes configuration and lifetime. The [BlackBerry 7290 run](../fixtures/HISTORICAL_PEERS.md#blackberry-abbreviated-handshake) verified an actual abbreviated exchange and protected WSP traffic after reconnect. The legacy record protection is intended for isolated lab use. [WAP-199 §§8.7, 9.2.3, 10–11, and Appendix A](https://www.openmobilealliance.org/tech/affiliates/wap/Technical_June2000-20021106%5B1%5D.zip) · [Kannel 1.4.5 source release](https://www.kannel.org/download/1.4.5/)
 
+## Session IDs and API migration
+
+`handshake::SessionId` is an allocation-free, `Copy` opaque ID of 0..=8 bytes.
+Hellos encode one unsigned length byte followed by exactly those bytes. Length
+is part of equality and hashing: `[0x31]`, `[0x31, 0]`, and `[0, 0x31]` are
+distinct. Empty ClientHello IDs request new parameters; empty ServerHello IDs
+establish a full session without a resumable cache entry. Empty IDs are never
+matched, cached, or reoffered. Connection close preserves eligible sessions;
+Session close invalidates the exact entry. Rust servers still issue eight
+random bytes. Short and empty IDs have deterministic Rust peer coverage;
+this change adds no independent-peer interoperability evidence.
+
+This changes the public API: replace tuple construction `SessionId(bytes)`
+with `SessionId::from(bytes)` for `[u8; 8]` (or const
+`SessionId::from_array(bytes)`). For slices, use `SessionId::try_from(slice)`;
+it returns `SessionIdTooLong { length }` above eight bytes. Replace `.0`
+access with `as_bytes()`, and use `len()` / `is_empty()` to inspect the ID.
+Storage and length are private; unused storage is zeroed.
+
 ## Provisioned authority selection
 
 Use `WirePeer::provisioned_client` or `ResumableClient::provisioned` with the

@@ -149,6 +149,7 @@ fn check_key_permissions(_: &fs::Metadata) -> Result<()> {
 }
 
 pub(super) fn generate(config: &Generation) -> Result<()> {
+    config.validate_key_sizes()?;
     if config.not_before > config.not_after {
         return Err("invalid validity window".into());
     }
@@ -159,8 +160,11 @@ pub(super) fn generate(config: &Generation) -> Result<()> {
     let mut leaf_file = directory.create("leaf.wtls")?;
     let mut ca_key_file = directory.create("ca-key.pem")?;
     let mut leaf_key_file = directory.create("leaf-key.pem")?;
-    let ca = Rsa::generate(2048)?;
-    let leaf = Rsa::generate(2048)?;
+    if config.leaf_bits == 1024 || config.ca_bits == 1024 {
+        eprintln!("warning: 1024-bit RSA is weak; use only for lab interop with legacy peers.");
+    }
+    let ca = Rsa::generate(config.ca_bits)?;
+    let leaf = Rsa::generate(config.leaf_bits)?;
     let public = |key: &Rsa<openssl::pkey::Private>| {
         Rsa::from_public_components(key.n().to_owned()?, key.e().to_owned()?)
     };

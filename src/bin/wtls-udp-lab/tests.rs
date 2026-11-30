@@ -55,7 +55,12 @@ impl Directory {
         }
     }
     fn generate(&self) {
+        self.generate_with_leaf_bits(2048);
+    }
+    fn generate_with_leaf_bits(&self, leaf_bits: u32) {
         identity::generate(&cli::Generation {
+            leaf_bits,
+            ca_bits: 2048,
             directory: self.0.clone(),
             not_before: WALL - 60,
             not_after: WALL + 60,
@@ -78,6 +83,8 @@ fn generated_native_identity_roundtrips_and_never_overwrites() {
     let before = fs::read(dir.paths().ca).unwrap();
     assert!(
         identity::generate(&cli::Generation {
+            leaf_bits: 2048,
+            ca_bits: 2048,
             directory: dir.0.clone(),
             not_before: WALL - 1,
             not_after: WALL + 1,
@@ -324,8 +331,17 @@ impl Loopback {
 
 #[test]
 fn file_loaded_strict_runner_full_resumed_full_and_protected_udp_echo() {
+    strict_leaf_lifecycle(2048);
+}
+
+#[test]
+fn legacy_1024_leaf_full_resumed_full_and_protected_udp_echo() {
+    strict_leaf_lifecycle(1024);
+}
+
+fn strict_leaf_lifecycle(leaf_bits: u32) {
     let dir = Directory::new();
-    dir.generate();
+    dir.generate_with_leaf_bits(leaf_bits);
     let loaded = identity::load(&dir.paths(), WALL).unwrap();
     let context = client_context(&loaded.ca, true);
     let mut link = Loopback::new(loaded.identity, true);
@@ -469,6 +485,8 @@ fn malformed_encrypted_and_mismatched_private_keys_are_rejected_without_disclosu
 fn generator_rejects_nonempty_directory_and_invalid_validity() {
     let dir = Directory::new();
     let mut config = cli::Generation {
+        leaf_bits: 2048,
+        ca_bits: 2048,
         directory: dir.0.clone(),
         not_before: WALL + 1,
         not_after: WALL,
@@ -499,6 +517,8 @@ fn generator_refuses_symlinked_output_directory() {
     ] {
         assert!(
             identity::generate(&cli::Generation {
+                leaf_bits: 2048,
+                ca_bits: 2048,
                 directory: path.clone(),
                 not_before: WALL - 1,
                 not_after: WALL + 1,
@@ -613,4 +633,84 @@ fn output_directory_rejects_ambiguous_components_and_existing_file() {
         assert!(identity::OutputDirectory::open_empty(std::path::Path::new(&path)).is_err());
     }
     assert_eq!(fs::read_dir(&parent.0).unwrap().count(), 1);
+}
+
+#[test]
+fn generator_accepts_explicit_legacy_leaf_size() {
+    assert!(
+        cli::parse(
+            [
+                "generate",
+                "--out-dir",
+                "/tmp/unused-wtls-size-parse",
+                "--leaf-bits",
+                "1024"
+            ]
+            .into_iter()
+            .map(Into::into)
+            .collect()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn generator_key_size_defaults_and_allowed_values_are_bounded() {
+    fn sizes(options: &[&str]) -> Option<(u32, u32)> {
+        let args = ["generate", "--out-dir", "/tmp/unused-wtls-size-parse"]
+            .into_iter()
+            .chain(options.iter().copied())
+            .map(Into::into)
+            .collect();
+        match cli::parse(args) {
+            Ok(cli::Action::Generate(config)) => Some((config.leaf_bits, config.ca_bits)),
+            _ => None,
+        }
+    }
+    assert_eq!(sizes(&[]), Some((2048, 2048)));
+    for leaf in ["1024", "2048"] {
+        for ca in ["1024", "2048", "4096"] {
+            assert_eq!(
+                sizes(&["--leaf-bits", leaf, "--ca-bits", ca]),
+                Some((leaf.parse().unwrap(), ca.parse().unwrap()))
+            );
+        }
+    }
+    for invalid in [
+        "0",
+        "512",
+        "1023",
+        "1536",
+        "4096",
+        "8192",
+        "-1024",
+        "nonsense",
+        "4294967296",
+    ] {
+        assert!(sizes(&["--leaf-bits", invalid]).is_none());
+    }
+    for invalid in [
+        "0",
+        "512",
+        "1023",
+        "1536",
+        "8192",
+        "-1024",
+        "nonsense",
+        "4294967296",
+    ] {
+        assert!(sizes(&["--ca-bits", invalid]).is_none());
+    }
+    let dir = Directory::new();
+    let invalid = cli::Generation {
+        leaf_bits: 512,
+        ca_bits: 2048,
+        directory: dir.0.clone(),
+        not_before: WALL - 1,
+        not_after: WALL + 1,
+        issuer: ISSUER.into(),
+        subject: SUBJECT.into(),
+    };
+    assert!(identity::generate(&invalid).is_err());
+    assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 0);
 }

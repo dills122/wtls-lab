@@ -29,6 +29,10 @@ Server options:
   --help
 
 Stdin: connection-close or session-close targets the latest established peer.
+Generator key sizes (both default to 2048):
+  --leaf-bits 1024|2048
+  --ca-bits 1024|2048|4096
+1024-bit RSA is weak; select it explicitly only for lab interop with legacy peers.
 Generation writes ca.wtls, leaf.wtls, ca-key.pem, leaf-key.pem without overwrite.
 Validity defaults to now minus 60 seconds through now plus 24 hours; timestamps
 are inclusive Unix seconds (u32). Generation also accepts --issuer and --subject.
@@ -56,11 +60,25 @@ pub(super) struct Config {
 }
 
 pub(super) struct Generation {
+    pub leaf_bits: u32,
+    pub ca_bits: u32,
     pub directory: PathBuf,
     pub not_before: u32,
     pub not_after: u32,
     pub issuer: String,
     pub subject: String,
+}
+
+impl Generation {
+    pub(super) fn validate_key_sizes(&self) -> Result<()> {
+        if ![1024, 2048].contains(&self.leaf_bits) {
+            return Err("leaf-bits must be 1024 or 2048".into());
+        }
+        if ![1024, 2048, 4096].contains(&self.ca_bits) {
+            return Err("ca-bits must be 1024, 2048 or 4096".into());
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn parse(mut args: Vec<OsString>) -> Result<Action> {
@@ -78,6 +96,8 @@ pub(super) fn parse(mut args: Vec<OsString>) -> Result<Action> {
         let allowed = if generate {
             [
                 "--out-dir",
+                "--leaf-bits",
+                "--ca-bits",
                 "--not-before",
                 "--not-after",
                 "--issuer",
@@ -134,7 +154,15 @@ pub(super) fn parse(mut args: Vec<OsString>) -> Result<Action> {
         if not_before > not_after {
             return Err("not-before must not exceed not-after".into());
         }
-        return Ok(Action::Generate(Generation {
+        let config = Generation {
+            leaf_bits: text("--leaf-bits")?
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or(2048),
+            ca_bits: text("--ca-bits")?
+                .map(str::parse)
+                .transpose()?
+                .unwrap_or(2048),
             directory: options
                 .get("--out-dir")
                 .ok_or("generate requires --out-dir")?
@@ -145,7 +173,9 @@ pub(super) fn parse(mut args: Vec<OsString>) -> Result<Action> {
                 .unwrap_or("ca.lab.invalid; WTLS Lab; CA; T=ca")
                 .to_owned(),
             subject: text("--subject")?.unwrap_or(super::SUBJECT).to_owned(),
-        }));
+        };
+        config.validate_key_sizes()?;
+        return Ok(Action::Generate(config));
     }
     let identity = match (
         options.get("--ca-cert"),

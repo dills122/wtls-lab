@@ -4,7 +4,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, UdpSocket};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use openssl::rsa::Rsa;
@@ -18,6 +19,18 @@ const ISSUER: &str = "ca.cli.invalid; WTLS Lab; CA; T=ca";
 const SUBJECT: &str = "cli.lab.invalid";
 
 struct Directory(PathBuf);
+impl Directory {
+    fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "wtls-cli-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+}
 impl Drop for Directory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
@@ -79,12 +92,9 @@ fn receive(
     }
 }
 
-#[test]
-fn strict_cli_enrollment_echo_and_stdin_lifecycle() {
-    let directory =
-        Directory(std::env::temp_dir().join(format!("wtls-cli-{}", std::process::id())));
-    fs::create_dir(&directory.0).unwrap();
-    let generated = Command::new(BIN)
+fn generate(directory: &Directory, leaf_bits: Option<u32>, ca_bits: Option<u32>) -> Output {
+    let mut command = Command::new(BIN);
+    command
         .arg("generate")
         .arg("--out-dir")
         .arg(&directory.0)
@@ -97,9 +107,29 @@ fn strict_cli_enrollment_echo_and_stdin_lifecycle() {
             ISSUER,
             "--subject",
             SUBJECT,
-        ])
-        .output()
-        .unwrap();
+        ]);
+    if let Some(bits) = leaf_bits {
+        command.arg("--leaf-bits").arg(bits.to_string());
+    }
+    if let Some(bits) = ca_bits {
+        command.arg("--ca-bits").arg(bits.to_string());
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn strict_cli_enrollment_echo_and_stdin_lifecycle() {
+    strict_cli_lifecycle(None);
+}
+
+#[test]
+fn strict_cli_legacy_1024_leaf_enrollment_echo_and_stdin_lifecycle() {
+    strict_cli_lifecycle(Some(1024));
+}
+
+fn strict_cli_lifecycle(leaf_bits: Option<u32>) {
+    let directory = Directory::new();
+    let generated = generate(&directory, leaf_bits, None);
     assert!(
         generated.status.success(),
         "{}",
@@ -111,13 +141,24 @@ fn strict_cli_enrollment_echo_and_stdin_lifecycle() {
     let expected_ca = format!("ca sha256={}", hex(&sha256(&root)));
     let expected_leaf = format!("leaf sha256={}", hex(&sha256(&leaf)));
     let generated_log = String::from_utf8(generated.stderr).unwrap();
-    assert_eq!(
-        generated_log.lines().collect::<Vec<_>>(),
-        [expected_ca.as_str(), expected_leaf.as_str()]
-    );
+    let lines: Vec<_> = generated_log.lines().collect();
+    if leaf_bits == Some(1024) {
+        assert_eq!(
+            lines[0],
+            "warning: 1024-bit RSA is weak; use only for lab interop with legacy peers."
+        );
+        assert_eq!(&lines[1..], [expected_ca.as_str(), expected_leaf.as_str()]);
+    } else {
+        assert_eq!(lines, [expected_ca.as_str(), expected_leaf.as_str()]);
+    }
+    let leaf_key =
+        Rsa::private_key_from_pem(&fs::read(directory.0.join("leaf-key.pem")).unwrap()).unwrap();
+    assert_eq!(leaf_key.n().num_bits(), leaf_bits.unwrap_or(2048) as i32);
+    drop(leaf_key);
     // Deliberately remove the CA private key before starting the gateway.
     let ca_key =
         Rsa::private_key_from_pem(&fs::read(directory.0.join("ca-key.pem")).unwrap()).unwrap();
+    assert_eq!(ca_key.n().num_bits(), 2048);
     let ca_public = Rsa::from_public_components(
         ca_key.n().to_owned().unwrap(),
         ca_key.e().to_owned().unwrap(),
@@ -349,4 +390,26 @@ fn duration_option_expires_without_client_or_stdin() {
         start.elapsed() >= Duration::from_secs(1),
         "gateway exited before its requested duration"
     );
+}
+
+#[test]
+fn explicit_1024_ca_warns_while_default_leaf_remains_2048() {
+    let directory = Directory::new();
+    let output = generate(&directory, None, Some(1024));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stdout.is_empty());
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(log.lines().count(), 3);
+    assert_eq!(
+        log.lines().next().unwrap(),
+        "warning: 1024-bit RSA is weak; use only for lab interop with legacy peers."
+    );
+    for (name, bits) in [("ca-key.pem", 1024), ("leaf-key.pem", 2048)] {
+        let key = Rsa::private_key_from_pem(&fs::read(directory.0.join(name)).unwrap()).unwrap();
+        assert_eq!(key.n().num_bits(), bits);
+    }
 }

@@ -33,6 +33,64 @@ export OPENSSL_DIR="$(brew --prefix openssl@3)"
 export PKG_CONFIG_PATH="$OPENSSL_DIR/lib/pkgconfig"
 ```
 
+## Strict runner host tests and operator check
+
+These checks generate disposable CA/leaf identities in temporary directories.
+They use only the host and library client; they do not launch a VM or handset.
+The binary suite uses fixed certificate clocks and ephemeral loopback UDP ports;
+its lifecycle checks full → resumed → full with both close scopes and a protected
+echo on every connection. It also checks wrong-CA and expired-leaf typed errors,
+public-only enrollment bytes, native identity loading, permissions, overwrite
+refusal and the original no-option defaults/page response. The executable test
+checks CLI generation, fingerprints, enrollment without the CA private key,
+stdin closure, echo and timed shutdown.
+
+```sh
+cargo test --locked --offline --bin wtls-udp-lab
+cargo test --locked --offline --test udp_lab_cli
+```
+
+Before committing, reproduce the four CI gates with a populated dependency cache:
+
+```sh
+cargo test --locked --offline --workspace
+cargo clippy --locked --offline --all-targets -- -D warnings
+cargo fmt --all --check
+python3 -B -m unittest discover -s scripts/ruflo -p '*_test.py'
+```
+
+For a fresh operator enrollment, outside the repository:
+
+```sh
+cargo run --locked --offline --bin wtls-udp-lab -- generate --out-dir /tmp/wtls-enrollment
+openssl dgst -sha256 /tmp/wtls-enrollment/ca.wtls /tmp/wtls-enrollment/leaf.wtls
+cargo run --locked --offline --bin wtls-udp-lab -- \
+  --ca-cert /tmp/wtls-enrollment/ca.wtls \
+  --leaf-cert /tmp/wtls-enrollment/leaf.wtls \
+  --leaf-key /tmp/wtls-enrollment/leaf-key.pem \
+  --listen 127.0.0.1:9203 --enroll-listen 127.0.0.1:9201 --duration-secs 1800
+```
+
+The generator refuses overwrite and writes `0600` keys. For a guest with a
+period clock, explicitly set `--not-before` and `--not-after` Unix timestamps
+covering both host and guest validation times. Fetch the **public** CA on clear
+UDP 9201, compare the complete root thumbprint with the generated public
+certificate digest (select the same digest algorithm if the device UI differs),
+and confirm **Explicitly Trusted**. Leave **Prompt For Server Trust = Yes**.
+Then visit UDP 9203 and require no leaf exception, `handshake=Full`, verified
+Finished, the protected page and its acknowledgment. Keep the process alive;
+`connection-close` plus refresh must resume, and `session-close` plus refresh
+must produce a full handshake. Keep the same CA files across restart checks.
+See the [runner reference](../REFERENCE.md#strict-provisioned-trust-runner-and-public-ca-enrollment)
+for URLs, CLI options and thumbprint distinctions.
+
+This supported runner replaces the lost scratch wrapper for WTLS-211/212/213.
+**Live strict-trust reproduction on the BlackBerry has not been repeated with
+this runner.** It remains an operator-run step, separate from all host gates;
+preserve a new capture, commit ID, clocks, names, public fingerprints and device
+observations when it is performed. Do not treat Rust-to-Rust host tests as new
+independent historical-peer evidence.
+
 ## Inspect an existing exchange
 
 ```sh

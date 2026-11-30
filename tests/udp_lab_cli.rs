@@ -1,0 +1,311 @@
+//! Exercise the supported executable, including stdin controls and timed exit.
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{SocketAddr, UdpSocket};
+use std::num::NonZeroU64;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use openssl::rsa::Rsa;
+use openssl::sha::sha256;
+use wtls_lab::handshake::{CloseScope, HandshakeKind, RetryPolicy, Status};
+use wtls_lab::wire::{ResumableClient, TrustAnchor, WireAction, WirePeer};
+
+const BIN: &str = env!("CARGO_BIN_EXE_wtls-udp-lab");
+const WALL: u32 = 1_730_000_000;
+const ISSUER: &str = "ca.cli.invalid; WTLS Lab; CA; T=ca";
+const SUBJECT: &str = "cli.lab.invalid";
+
+struct Directory(PathBuf);
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+struct Process(Child);
+impl Drop for Process {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn send(socket: &UdpSocket, remote: SocketAddr, actions: Vec<WireAction>) -> Vec<WireAction> {
+    let mut observations = Vec::new();
+    for action in actions {
+        match action {
+            WireAction::Send(bytes) => {
+                socket.send_to(&bytes, remote).unwrap();
+            }
+            other => observations.push(other),
+        }
+    }
+    observations
+}
+fn receive(
+    socket: &UdpSocket,
+    peer: &mut WirePeer,
+    start: Instant,
+    remote: SocketAddr,
+) -> Vec<WireAction> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buffer = [0; 4096];
+    loop {
+        match socket.recv_from(&mut buffer) {
+            Ok((n, source)) => {
+                assert_eq!(source, remote);
+                return peer
+                    .receive(&buffer[..n], start.elapsed().as_millis() as u64)
+                    .unwrap();
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                assert!(Instant::now() < deadline, "gateway receive timed out");
+                let actions = peer.tick(start.elapsed().as_millis() as u64).unwrap();
+                let observations = send(socket, remote, actions);
+                if !observations.is_empty() {
+                    return observations;
+                }
+            }
+            Err(error) => panic!("gateway receive failed: {error}"),
+        }
+    }
+}
+
+#[test]
+fn strict_cli_enrollment_echo_stdin_lifecycle_and_duration() {
+    let directory =
+        Directory(std::env::temp_dir().join(format!("wtls-cli-{}", std::process::id())));
+    fs::create_dir(&directory.0).unwrap();
+    let generated = Command::new(BIN)
+        .arg("generate")
+        .arg("--out-dir")
+        .arg(&directory.0)
+        .args([
+            "--not-before",
+            "0",
+            "--not-after",
+            "4294967295",
+            "--issuer",
+            ISSUER,
+            "--subject",
+            SUBJECT,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    assert!(generated.stdout.is_empty());
+    let root = fs::read(directory.0.join("ca.wtls")).unwrap();
+    let leaf = fs::read(directory.0.join("leaf.wtls")).unwrap();
+    let expected_ca = format!("ca sha256={}", hex(&sha256(&root)));
+    let expected_leaf = format!("leaf sha256={}", hex(&sha256(&leaf)));
+    let generated_log = String::from_utf8(generated.stderr).unwrap();
+    assert_eq!(
+        generated_log.lines().collect::<Vec<_>>(),
+        [expected_ca.as_str(), expected_leaf.as_str()]
+    );
+    // Deliberately remove the CA private key before starting the gateway.
+    let ca_key =
+        Rsa::private_key_from_pem(&fs::read(directory.0.join("ca-key.pem")).unwrap()).unwrap();
+    let ca_public = Rsa::from_public_components(
+        ca_key.n().to_owned().unwrap(),
+        ca_key.e().to_owned().unwrap(),
+    )
+    .unwrap();
+    drop(ca_key);
+    fs::remove_file(directory.0.join("ca-key.pem")).unwrap();
+    let mut process = Process(
+        Command::new(BIN)
+            .arg("--ca-cert")
+            .arg(directory.0.join("ca.wtls"))
+            .arg("--leaf-cert")
+            .arg(directory.0.join("leaf.wtls"))
+            .arg("--leaf-key")
+            .arg(directory.0.join("leaf-key.pem"))
+            .args([
+                "--listen",
+                "127.0.0.1:0",
+                "--enroll-listen",
+                "127.0.0.1:0",
+                "--duration-secs",
+                "5",
+                "--echo",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut log = BufReader::new(process.0.stderr.take().unwrap());
+    let mut startup = String::new();
+    let mut gateway = None;
+    let mut enrollment = None;
+    loop {
+        let mut line = String::new();
+        assert!(
+            log.read_line(&mut line).unwrap() > 0,
+            "server exited: {startup}"
+        );
+        if let Some(value) = line.strip_prefix("listening udp=") {
+            gateway = Some(
+                value
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse::<SocketAddr>()
+                    .unwrap(),
+            );
+        }
+        if let Some(value) = line.strip_prefix("enrollment udp=") {
+            enrollment = Some(
+                value
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse::<SocketAddr>()
+                    .unwrap(),
+            );
+        }
+        startup.push_str(&line);
+        if line.starts_with("stdin commands:") {
+            break;
+        }
+    }
+    assert!(startup.contains(&expected_ca));
+    assert!(startup.contains(&expected_leaf));
+    assert!(!startup.contains("sha1="));
+    let logger = std::thread::spawn(move || {
+        let mut remainder = String::new();
+        for line in log.lines() {
+            let line = line.unwrap();
+            eprintln!("CLI gateway: {line}");
+            remainder.push_str(&line);
+            remainder.push('\n');
+        }
+        remainder
+    });
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    socket
+        .send_to(&[0x42, 0x40, 1, b'/'], enrollment.unwrap())
+        .unwrap();
+    let mut bytes = [0; 4096];
+    let (n, _) = socket.recv_from(&mut bytes).unwrap();
+    assert_eq!(&bytes[..5], &[0x42, 0x04, 0x20, 1, 0x98]);
+    assert_eq!(&bytes[5..n], root);
+
+    let context = ResumableClient::provisioned(
+        RetryPolicy {
+            timeout_ms: NonZeroU64::new(500).unwrap(),
+            max_retries: 2,
+        },
+        TrustAnchor::new(ISSUER, SUBJECT, ca_public).unwrap(),
+        NonZeroU64::new(60_000).unwrap(),
+    );
+    let gateway = gateway.unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let start = Instant::now();
+    for (expected, close) in [
+        (HandshakeKind::Full, Some(CloseScope::Connection)),
+        (HandshakeKind::Resumed, Some(CloseScope::Session)),
+        (HandshakeKind::Full, None),
+    ] {
+        eprintln!("CLI stage: {expected:?} handshake");
+        let mut peer = context.peer(WALL).unwrap();
+        send(
+            &socket,
+            gateway,
+            peer.start(start.elapsed().as_millis() as u64).unwrap(),
+        );
+        let mut established = Vec::new();
+        for _ in 0..10 {
+            let actions = receive(&socket, &mut peer, start, gateway);
+            established.extend(send(&socket, gateway, actions));
+            if established
+                .iter()
+                .any(|a| matches!(a, WireAction::Established(_)))
+            {
+                break;
+            }
+        }
+        assert!(matches!(
+            peer.status(),
+            Status::Open | Status::AwaitingConfirmation
+        ));
+        assert!(
+            established
+                .iter()
+                .any(|a| matches!(a, WireAction::Established(kind) if *kind == expected))
+        );
+        eprintln!("CLI stage: {expected:?} echo");
+        let payload = b"CLI protected echo".to_vec();
+        send(
+            &socket,
+            gateway,
+            peer.send_application(payload.clone()).unwrap(),
+        );
+        let mut deliveries = Vec::new();
+        for _ in 0..10 {
+            let actions = receive(&socket, &mut peer, start, gateway);
+            deliveries.extend(send(&socket, gateway, actions));
+            if deliveries
+                .iter()
+                .any(|a| matches!(a, WireAction::Deliver(_)))
+            {
+                break;
+            }
+        }
+        assert!(
+            deliveries
+                .iter()
+                .any(|a| matches!(a, WireAction::Deliver(actual) if *actual == payload))
+        );
+        if let Some(scope) = close {
+            eprintln!("CLI stage: {expected:?} close {scope:?}");
+            let command = if scope == CloseScope::Connection {
+                "connection-close"
+            } else {
+                "session-close"
+            };
+            writeln!(process.0.stdin.as_mut().unwrap(), "{command}").unwrap();
+            let mut observations = Vec::new();
+            for _ in 0..10 {
+                let actions = receive(&socket, &mut peer, start, gateway);
+                observations.extend(send(&socket, gateway, actions));
+                if observations
+                    .iter()
+                    .any(|a| matches!(a, WireAction::Closed(_)))
+                {
+                    break;
+                }
+            }
+            assert!(
+                observations
+                    .iter()
+                    .any(|a| matches!(a, WireAction::Closed(actual) if *actual == scope))
+            );
+        }
+    }
+    assert!(process.0.wait().unwrap().success());
+    let remainder = logger.join().unwrap();
+    assert_eq!(remainder.matches("handshake=Full").count(), 2);
+    assert_eq!(remainder.matches("handshake=Resumed").count(), 1);
+    assert!(!remainder.contains("PRIVATE KEY"));
+    assert!(start.elapsed() < Duration::from_secs(8));
+}

@@ -22,6 +22,17 @@ The first Cargo command fills the dependency cache. Add `--offline` to the test 
 | Live UDP abstraction | `cargo test --locked --test udp_adapter` |
 | Final flight with application data | `cargo test --locked dq08_` |
 
+## CI
+
+GitHub Actions runs the four host checks above on every pull request and push to `main`, using stable Rust and Python 3.11. Formatting and runner unit tests use Ubuntu; Clippy and Rust tests use macOS with Homebrew `openssl@3` and pkg-config. The server requires OpenSSL 3.2+ for RSA implicit rejection, so Ubuntu's system OpenSSL 3.0 is insufficient. Cargo dependencies and build outputs are cached; Clippy fetches locked dependencies before running offline.
+
+To reproduce CI locally, run the four commands above. On macOS, first select Homebrew OpenSSL:
+
+```sh
+export OPENSSL_DIR="$(brew --prefix openssl@3)"
+export PKG_CONFIG_PATH="$OPENSSL_DIR/lib/pkgconfig"
+```
+
 ## Inspect an existing exchange
 
 ```sh

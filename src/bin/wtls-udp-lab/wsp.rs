@@ -33,7 +33,14 @@ impl Session {
                     Request::Ignore
                 }
             }
-            [0x08 | 0x0a, high, low, flags, pdu, ..] if flags & 0x03 == 2 => {
+            [
+                0x08 | 0x09 | 0x0a | 0x0b | 0x0e | 0x0f,
+                high,
+                low,
+                flags,
+                pdu,
+                ..,
+            ] if flags & 0x03 == 2 => {
                 let mut bytes = vec![0x16, high | 0x80, *low];
                 let page_tid = match pdu {
                     0x01 => {
@@ -115,6 +122,20 @@ mod tests {
             wsp.receive(&[0x0a, 0x23, 0x45, 0x01, 0x40]),
             Request::Ignore
         ));
+    }
+
+    #[test]
+    fn single_pdu_no_sar_and_retransmitted_invokes_use_the_same_page() {
+        let mut session = Session::default();
+        for kind in [0x08, 0x09, 0x0a, 0x0b, 0x0e, 0x0f] {
+            let Request::Reply { bytes, page_tid } =
+                session.receive(&[kind, 0, 1, 2, 0x40, 1, b'/'])
+            else {
+                panic!("expected Result for Invoke {kind:02x}");
+            };
+            assert_eq!(&bytes[..7], &[0x16, 0x80, 1, 4, 0x20, 1, 0x88]);
+            assert_eq!(page_tid, Some(1));
+        }
     }
 
     #[test]

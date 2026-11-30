@@ -1,7 +1,7 @@
 //! File-backed lab identities. No library protocol policy lives here.
 use std::error::Error;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::ops::RangeInclusive;
 use std::path::Path;
 
@@ -13,6 +13,10 @@ use wtls_lab::wire::{ServerIdentity, TrustAnchor, WireError, issue_certificate};
 use zeroize::Zeroizing;
 
 use super::cli::{Generation, IdentityPaths};
+
+#[path = "output.rs"]
+mod output;
+pub(super) use output::OutputDirectory;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -148,26 +152,13 @@ pub(super) fn generate(config: &Generation) -> Result<()> {
     if config.not_before > config.not_after {
         return Err("invalid validity window".into());
     }
-    match fs::symlink_metadata(&config.directory) {
-        Ok(metadata) if metadata.is_dir() && fs::read_dir(&config.directory)?.next().is_none() => {}
-        Ok(_) => return Err("output must be an empty directory, not a symlink".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.create(&config.directory)?;
-        }
-        Err(error) => return Err(error.into()),
-    }
-    // Create every destination exclusively before generating any secret. A
-    // concurrent writer can cause failure but can never make us overwrite it.
-    let mut ca_file = create(&config.directory.join("ca.wtls"))?;
-    let mut leaf_file = create(&config.directory.join("leaf.wtls"))?;
-    let mut ca_key_file = create(&config.directory.join("ca-key.pem"))?;
-    let mut leaf_key_file = create(&config.directory.join("leaf-key.pem"))?;
+    let directory = OutputDirectory::open_empty(&config.directory)?;
+    // Reserve every child exclusively through the same pinned directory before
+    // generating secrets. Replacing its pathname cannot redirect these opens.
+    let mut ca_file = directory.create("ca.wtls")?;
+    let mut leaf_file = directory.create("leaf.wtls")?;
+    let mut ca_key_file = directory.create("ca-key.pem")?;
+    let mut leaf_key_file = directory.create("leaf-key.pem")?;
     let ca = Rsa::generate(2048)?;
     let leaf = Rsa::generate(2048)?;
     let public = |key: &Rsa<openssl::pkey::Private>| {
@@ -191,20 +182,6 @@ pub(super) fn generate(config: &Generation) -> Result<()> {
     leaf_key_file.write_all(&Zeroizing::new(leaf.private_key_to_pem()?))?;
     fingerprints(&root, &certificate);
     Ok(())
-}
-
-fn create(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    return Err("private-key generation requires a Unix host".into());
-    #[cfg(unix)]
-    Ok(options.open(path)?)
 }
 
 pub(super) fn fingerprints(ca: &[u8], leaf: &[u8]) {

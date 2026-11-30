@@ -191,7 +191,11 @@ interop claim follows from the host tests.
 
 Generate a disposable native WTLS RSA CA and a separately keyed gateway leaf.
 Use a new or existing **empty** directory outside the repository. The helper
-refuses nonempty directories, symlinks and existing destination files. It
+refuses nonempty directories, symlinks and existing destination files. Output
+paths must not end in `/` or contain `.` or `..` components. The directory is
+opened once without following its final symlink component; emptiness checks
+and exclusive `0600` child-file creation use that same directory handle, so
+replacing its pathname cannot redirect or split the outputs. It
 writes `ca.wtls`, `leaf.wtls`, `ca-key.pem`, and `leaf-key.pem`; keys have Unix
 mode `0600`. Keep private files out of Git. The default inclusive validity
 window is now minus 60 seconds through now plus 24 hours. Override either

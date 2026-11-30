@@ -492,16 +492,24 @@ fn generator_refuses_symlinked_output_directory() {
     let target = Directory::new();
     let link = parent.0.join("output");
     symlink(&target.0, &link).unwrap();
-    assert!(
-        identity::generate(&cli::Generation {
-            directory: link,
-            not_before: WALL - 1,
-            not_after: WALL + 1,
-            issuer: ISSUER.into(),
-            subject: SUBJECT.into(),
-        })
-        .is_err()
-    );
+    for path in [
+        link.clone(),
+        PathBuf::from(format!("{}/", link.display())),
+        PathBuf::from(format!("{}/.", link.display())),
+    ] {
+        assert!(
+            identity::generate(&cli::Generation {
+                directory: path.clone(),
+                not_before: WALL - 1,
+                not_after: WALL + 1,
+                issuer: ISSUER.into(),
+                subject: SUBJECT.into(),
+            })
+            .is_err(),
+            "accepted symlink path: {}",
+            path.display()
+        );
+    }
     assert_eq!(fs::read_dir(&target.0).unwrap().count(), 0);
 }
 
@@ -537,4 +545,72 @@ fn strict_cli_preserves_explicit_socket_and_runtime_options() {
     assert!(!config.stdin);
     assert!(config.echo);
     assert_eq!(config.identity.unwrap().key, PathBuf::from("leaf.pem"));
+}
+
+#[test]
+#[cfg(unix)]
+fn output_creation_remains_pinned_after_path_is_replaced_with_symlink() {
+    use std::io::Write;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let parent = Directory::new();
+    let target = Directory::new();
+    let original = parent.0.join("output");
+    let moved = parent.0.join("moved");
+    let handle = identity::OutputDirectory::open_empty(&original).unwrap();
+    let mut first = handle.create("ca.wtls").unwrap();
+    fs::rename(&original, &moved).unwrap();
+    symlink(&target.0, &original).unwrap();
+    first.write_all(b"public CA").unwrap();
+    for name in ["leaf.wtls", "ca-key.pem", "leaf-key.pem"] {
+        handle
+            .create(name)
+            .unwrap()
+            .write_all(b"test sentinel")
+            .unwrap();
+        assert_eq!(
+            fs::metadata(moved.join(name)).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(fs::read(moved.join("ca.wtls")).unwrap(), b"public CA");
+    assert_eq!(fs::read_dir(&target.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 4);
+}
+
+#[test]
+#[cfg(unix)]
+fn output_handle_refuses_existing_children_and_symlinks_and_parent_escape() {
+    use std::os::unix::fs::symlink;
+    let directory = Directory::new();
+    let target = Directory::new();
+    let handle = identity::OutputDirectory::open_empty(&directory.0).unwrap();
+    fs::write(directory.0.join("ca.wtls"), b"keep").unwrap();
+    assert!(handle.create("ca.wtls").is_err());
+    assert_eq!(fs::read(directory.0.join("ca.wtls")).unwrap(), b"keep");
+    let target_file = target.0.join("key");
+    fs::write(&target_file, b"keep target").unwrap();
+    symlink(&target_file, directory.0.join("leaf-key.pem")).unwrap();
+    assert!(handle.create("leaf-key.pem").is_err());
+    assert_eq!(fs::read(target_file).unwrap(), b"keep target");
+    for name in ["", ".", "..", "../escape", "/absolute", "child/file"] {
+        assert!(handle.create(name).is_err());
+    }
+}
+
+#[test]
+fn output_directory_rejects_ambiguous_components_and_existing_file() {
+    let parent = Directory::new();
+    let file = parent.0.join("file");
+    fs::write(&file, b"keep").unwrap();
+    assert!(identity::OutputDirectory::open_empty(&file).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"keep");
+    for path in [
+        format!("{}/out/", parent.0.display()),
+        format!("{}/out/.", parent.0.display()),
+        format!("{}/./out", parent.0.display()),
+        format!("{}/out/../out", parent.0.display()),
+    ] {
+        assert!(identity::OutputDirectory::open_empty(std::path::Path::new(&path)).is_err());
+    }
+    assert_eq!(fs::read_dir(&parent.0).unwrap().count(), 1);
 }

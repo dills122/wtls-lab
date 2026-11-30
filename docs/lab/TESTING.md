@@ -43,7 +43,11 @@ echo on every connection. It also checks wrong-CA and expired-leaf typed errors,
 public-only enrollment bytes, native identity loading, permissions, overwrite
 refusal and the original no-option defaults/page response. The executable test
 checks CLI generation, fingerprints, enrollment without the CA private key,
-stdin closure, echo and timed shutdown.
+stdin closure and echo without a gateway duration limit, then explicitly kills
+and reaps the child. A separate test checks automatic one-second expiry with
+a generous deadline. Both tests kill and reap children on panic. Directory
+regressions cover symlink suffixes and replacement of the output path after
+validation; child files stay attached to the originally opened directory.
 
 ```sh
 cargo test --locked --offline --bin wtls-udp-lab

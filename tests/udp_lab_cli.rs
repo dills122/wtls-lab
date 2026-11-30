@@ -80,7 +80,7 @@ fn receive(
 }
 
 #[test]
-fn strict_cli_enrollment_echo_stdin_lifecycle_and_duration() {
+fn strict_cli_enrollment_echo_and_stdin_lifecycle() {
     let directory =
         Directory(std::env::temp_dir().join(format!("wtls-cli-{}", std::process::id())));
     fs::create_dir(&directory.0).unwrap();
@@ -138,8 +138,6 @@ fn strict_cli_enrollment_echo_stdin_lifecycle_and_duration() {
                 "127.0.0.1:0",
                 "--enroll-listen",
                 "127.0.0.1:0",
-                "--duration-secs",
-                "5",
                 "--echo",
             ])
             .stdin(Stdio::piped())
@@ -302,10 +300,53 @@ fn strict_cli_enrollment_echo_stdin_lifecycle_and_duration() {
             );
         }
     }
-    assert!(process.0.wait().unwrap().success());
+    assert!(
+        process.0.try_wait().unwrap().is_none(),
+        "lifecycle gateway exited early"
+    );
+    process.0.kill().unwrap();
+    process.0.wait().unwrap();
     let remainder = logger.join().unwrap();
     assert_eq!(remainder.matches("handshake=Full").count(), 2);
     assert_eq!(remainder.matches("handshake=Resumed").count(), 1);
     assert!(!remainder.contains("PRIVATE KEY"));
-    assert!(start.elapsed() < Duration::from_secs(8));
+}
+
+#[test]
+fn duration_option_expires_without_client_or_stdin() {
+    let start = Instant::now();
+    let mut process = Process(
+        Command::new(BIN)
+            .args([
+                "--listen",
+                "127.0.0.1:0",
+                "--duration-secs",
+                "1",
+                "--no-stdin",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let deadline = start + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = process.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "duration-limited gateway did not exit on its own"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut log = String::new();
+    std::io::Read::read_to_string(process.0.stderr.as_mut().unwrap(), &mut log).unwrap();
+    assert!(status.success(), "{log}");
+    assert!(log.contains("listening udp=127.0.0.1:"), "{log}");
+    assert!(
+        start.elapsed() >= Duration::from_secs(1),
+        "gateway exited before its requested duration"
+    );
 }

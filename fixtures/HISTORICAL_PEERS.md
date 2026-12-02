@@ -360,9 +360,8 @@ an independent gateway implementation, historical KWTLS 1.0.3 with a
 **private lab patch**. The gateway forwarded decrypted WTP/WSP traffic to
 the Rust plain UDP backend. This is a qualified patched-peer result, not
 stock historical KWTLS 3DES support or a both-role interoperability claim.
-Client prerequisites are the SessionId follow-up (`PR_NUMBER_SESSIONID`)
-and client tools (`PR_NUMBER_CLIENT`); see `docs/lab/UDP_CLIENT.md` after
-the client PR merges.
+Client prerequisites are the SessionId follow-up in PR #4 and the client
+tools in PR #5 (stacked on PR #4).
 
 ### Peer and build qualification
 

@@ -4,6 +4,9 @@
 
 Use this guest for live interoperability testing with software from the WAP era. The Rust tests and saved captures can run on the host.
 
+The [XP end-to-end runbook](XP_E2E.md) has the standalone headless QEMU
+runner, visible UTM commands, and evidence checks for both clients.
+
 ## Start with an isolated clone
 
 1. Reuse a working XP clone if you have one. For a fresh guest on Apple Silicon, use UTM's QEMU x86 emulation and your own Windows XP installation media. Start with UTM's classic Windows guidance for an XP-compatible machine profile.

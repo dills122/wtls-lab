@@ -1,5 +1,11 @@
 //! Isolated BlackBerry WTP/WSP smoke server over authenticated WTLS.
 
+#[path = "wtls-udp-lab/cli.rs"]
+mod cli;
+#[path = "wtls-udp-lab/enrollment.rs"]
+mod enrollment;
+#[path = "wtls-udp-lab/identity.rs"]
+mod identity;
 #[path = "wtls-udp-lab/wsp.rs"]
 mod wsp;
 
@@ -26,41 +32,53 @@ const CACHE_LIFETIME_MS: u64 = 30 * 60 * 1000;
 const CERTIFICATE_REVIEW_TIMEOUT_MS: NonZeroU64 = NonZeroU64::new(5 * 60 * 1000).unwrap();
 const CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
 const CONTROL_POLL_MS: u64 = 100;
-const USAGE: &str = "Usage: wtls-udp-lab [--help]\n\
-    Listens on 127.0.0.1:9203 for the isolated BlackBerry lab.\n\
-    Compare the printed leaf fingerprint before accepting the certificate.\n\
-    The handshake expires five minutes after the first accepted ClientHello.\n\
-    Enter connection-close or session-close on stdin to close the most recently\n\
-    established connection. Refresh the Browser after the logged close.";
-
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args == ["--help"] {
-        println!("{USAGE}");
-        return Ok(());
-    }
-    if !args.is_empty() {
-        return Err(USAGE.into());
-    }
-
-    let socket = UdpSocket::bind(LISTEN)?;
-    let identity = lab_identity()?;
-    let server = ResumableServer::new(
-        identity,
-        CAPACITY,
-        NonZeroU64::new(CACHE_LIFETIME_MS).unwrap(),
-    );
-    let mut lab = Lab {
-        adapter: Adapter::new(Some(server), DatagramBudget::new(1200), CAPACITY)
-            .with_pending_handshake_timeout_ms(CERTIFICATE_REVIEW_TIMEOUT_MS),
-        transport: SocketTransport::new(socket),
-        applications: BTreeMap::new(),
-        current: None,
+    let config = match cli::parse(std::env::args_os().skip(1).collect())? {
+        cli::Action::Help => {
+            println!("{}", cli::USAGE);
+            return Ok(());
+        }
+        cli::Action::Generate(config) => return identity::generate(&config),
+        cli::Action::Serve(config) => config,
     };
 
-    eprintln!("listening udp={LISTEN} profile=authenticated-wtls");
-    eprintln!("stdin commands: connection-close, session-close");
-    lab.run(&operator_commands())
+    // Load and validate secrets before opening either listener in strict mode.
+    let loaded = config
+        .identity
+        .as_ref()
+        .map(|paths| identity::load(paths, unix_seconds()?))
+        .transpose()?;
+    let socket = UdpSocket::bind(config.listen)?;
+    let listen = socket.local_addr()?;
+    let (identity, mut enrollment) = if let Some(loaded) = loaded {
+        identity::fingerprints(&loaded.ca, &loaded.leaf);
+        let enrollment = config
+            .enrollment
+            .map(|address| enrollment::Responder::new(UdpSocket::bind(address)?, loaded.ca))
+            .transpose()?;
+        (loaded.identity, enrollment)
+    } else {
+        (lab_identity()?, None)
+    };
+    let mut lab = Lab::new(socket, identity, config.echo);
+    eprintln!("listening udp={listen} profile=authenticated-wtls");
+    if config.identity.is_some() {
+        eprintln!("trust=provisioned");
+    }
+    if let Some(responder) = &enrollment {
+        eprintln!(
+            "enrollment udp={} content-type=application/vnd.wap.wtls-ca-certificate",
+            responder.local_addr()?
+        );
+    }
+    let commands = if config.stdin {
+        eprintln!("stdin commands: connection-close, session-close");
+        operator_commands()
+    } else {
+        let (_sender, receiver) = sync_channel(1);
+        receiver
+    };
+    lab.run(&commands, config.duration, &mut enrollment)
 }
 
 fn lab_identity() -> Result<ServerIdentity, Box<dyn Error>> {
@@ -120,12 +138,40 @@ struct Lab {
     transport: SocketTransport,
     applications: BTreeMap<SocketAddr, wsp::Session>,
     current: Option<SocketAddr>,
+    echo: bool,
 }
 
 impl Lab {
-    fn run(&mut self, commands: &Receiver<CloseScope>) -> Result<(), Box<dyn Error>> {
+    fn new(socket: UdpSocket, identity: ServerIdentity, echo: bool) -> Self {
+        let server = ResumableServer::new(
+            identity,
+            CAPACITY,
+            NonZeroU64::new(CACHE_LIFETIME_MS).unwrap(),
+        );
+        Self {
+            adapter: Adapter::new(Some(server), DatagramBudget::new(1200), CAPACITY)
+                .with_pending_handshake_timeout_ms(CERTIFICATE_REVIEW_TIMEOUT_MS),
+            transport: SocketTransport::new(socket),
+            applications: BTreeMap::new(),
+            current: None,
+            echo,
+        }
+    }
+
+    fn run(
+        &mut self,
+        commands: &Receiver<CloseScope>,
+        duration: Option<Duration>,
+        enrollment: &mut Option<enrollment::Responder>,
+    ) -> Result<(), Box<dyn Error>> {
         let start = Instant::now();
         loop {
+            if duration.is_some_and(|limit| start.elapsed() >= limit) {
+                return Ok(());
+            }
+            if let Some(responder) = enrollment {
+                responder.poll()?;
+            }
             if let Ok(scope) = commands.try_recv() {
                 if let Some(remote) = self.current {
                     eprintln!("wtls=close-requested remote={remote} scope={scope:?}");
@@ -197,6 +243,10 @@ impl Lab {
     }
 
     fn application(&mut self, remote: SocketAddr, payload: &[u8]) -> io::Result<()> {
+        if self.echo {
+            let events = self.adapter.send_application(remote, payload.to_vec());
+            return self.dispatch(events);
+        }
         let Some(session) = self.applications.get_mut(&remote) else {
             return Ok(());
         };
@@ -228,3 +278,7 @@ impl Lab {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "wtls-udp-lab/tests.rs"]
+mod tests;

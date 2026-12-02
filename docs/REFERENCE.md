@@ -181,6 +181,110 @@ Browser. Verify `handshake=Resumed` and another page acknowledgment. Enter
 acknowledgment. The stdin commands target the most recently established
 association. [BlackBerry run and wire trace](../fixtures/HISTORICAL_PEERS.md#blackberry-reconnect-through-the-udp-adapter)
 
+### Strict provisioned-trust runner and public CA enrollment
+
+The supported runner replaces the **lost disposable scratch wrapper** used
+for WTLS-211/212/213. Its host tests exercise the repository's own client.
+**Live strict-trust reproduction on the BlackBerry has not been repeated
+with this runner; that remains an operator-run step.** No new historical-peer
+interop claim follows from the host tests.
+
+Generate a disposable native WTLS RSA CA and a separately keyed gateway leaf.
+Use a new or existing **empty** directory outside the repository. The helper
+refuses nonempty directories, symlinks and existing destination files. Output
+paths must not end in `/` or contain `.` or `..` components. The directory is
+opened once without following its final symlink component; emptiness checks
+and exclusive `0600` child-file creation use that same directory handle, so
+replacing its pathname cannot redirect or split the outputs. It
+writes `ca.wtls`, `leaf.wtls`, `ca-key.pem`, and `leaf-key.pem`; keys have Unix
+mode `0600`. Keep private files out of Git. The default inclusive validity
+window is now minus 60 seconds through now plus 24 hours. Override either
+endpoint with `--not-before UNIX_SECONDS` / `--not-after UNIX_SECONDS` (u32),
+and names with `--issuer` / `--subject`. Both keys default to 2048-bit RSA.
+Generator-only `--leaf-bits 1024|2048` and `--ca-bits 1024|2048|4096` select
+explicit sizes; other sizes are rejected. Selecting 1024 for either key prints
+`warning: 1024-bit RSA is weak; use only for lab interop with legacy peers.`
+Use `--leaf-bits 1024` only when a historical peer's fixed-width key handling
+requires it; the default remains 2048. For example, a disposable interop pair
+with a 2048-bit CA and 1024-bit leaf:
+
+```sh
+cargo run --locked --offline --bin wtls-udp-lab -- generate \
+  --out-dir /tmp/wtls-legacy-enrollment --leaf-bits 1024
+```
+
+This option has host-test coverage for the strict full → resumed → full
+protected-echo lifecycle. It does not establish a new historical-peer run.
+The default root name contains
+`ca.lab.invalid` and `T=ca`; its exact subject becomes the leaf's issuer.
+
+```sh
+cargo run --locked --offline --bin wtls-udp-lab -- generate --out-dir /tmp/wtls-enrollment
+cargo run --locked --offline --bin wtls-udp-lab -- \
+  --ca-cert /tmp/wtls-enrollment/ca.wtls \
+  --leaf-cert /tmp/wtls-enrollment/leaf.wtls \
+  --leaf-key /tmp/wtls-enrollment/leaf-key.pem \
+  --listen 127.0.0.1:9203 --enroll-listen 127.0.0.1:9201 --duration-secs 1800
+```
+
+All three identity paths are required together. The gateway checks the
+self-signed native CA, its current validity, the signed leaf's issuer and
+signature, and the leaf/key binding before listening. Clients still verify
+the leaf's expected subject and validity with their own trust configuration.
+Only the public root is passed to the clear enrollment listener; the gateway
+never loads `ca-key.pem`. Private-key loading requires a regular file with
+no group or world permission bits, checked on the opened file. This supported
+file workflow requires a Unix host. The key must be unencrypted RSA PEM.
+Strict mode and generation print only the public **CA and leaf SHA-256
+certificate fingerprints**. They never print keys, secrets or payloads.
+To calculate a public fingerprint separately:
+
+```sh
+openssl dgst -sha256 /tmp/wtls-enrollment/ca.wtls /tmp/wtls-enrollment/leaf.wtls
+```
+
+For an operator-run BlackBerry check:
+
+1. Set host and handset clocks inside the chosen validity window. Use the
+   existing isolated XP/QEMU topology or an operator-reviewed isolated route;
+   `--listen` and `--enroll-listen` take explicit IP:port socket addresses.
+2. In a separate **clear** WAP session, fetch
+   `http://ca.lab.invalid/ca;WAPGatewayIP=10.0.2.2;WAPGatewayAPN=rim.net.gprs;WAPGatewayPort=9201`.
+   The minimal responder supports one-PDU WTP class-2 Connect/GET and
+   connectionless WSP GET. Its response content type is
+   `application/vnd.wap.wtls-ca-certificate` (WSP `0x18`, wire short integer
+   `0x98`), and its body is the exact public `ca.wtls` bytes. It supports
+   one-octet URI lengths, without WTP segmentation or general HTTP proxying.
+3. Compare the downloaded root's thumbprint with the printed CA SHA-256,
+   then enroll it and verify **Explicitly Trusted** in the key store. Some
+   period UIs display a different digest: compute that digest over the
+   **public certificate** with the matching `openssl dgst` option and compare
+   the complete thumbprint; do not compare the RSA authority-ID hash with a
+   certificate fingerprint. Keep **Prompt For Server Trust = Yes**.
+4. Open the secure UDP 9203 page URL above. Require `handshake=Full`,
+   `finished=verified`, a rendered page and `wsp=page-ack`, with **no gateway
+   leaf prompt or exception**. Compare public leaf details/thumbprints if
+   inspecting them; accepting a leaf exception does not prove provisioned trust.
+5. Keep one gateway/cache process running. After the first page acknowledgment,
+   enter `connection-close` and refresh: require `handshake=Resumed` and a
+   page acknowledgment. Enter `session-close`, refresh, and require
+   `handshake=Full` and another acknowledgment. The controls always target the
+   most recently established peer. Restarting the gateway starts a fresh cache;
+   keep the same CA files when checking persistence across a handset restart.
+
+`--duration-secs` stops the process after the requested positive number of
+seconds; omitting it runs indefinitely. `--no-stdin` disables controls for
+unattended runs. `--echo` replaces the protected WTP/WSP page with a byte
+echo for library clients. `--enroll-listen` is optional and only available
+with the identity trio. Run `--help` for the complete surface. With **no
+options**, the original ephemeral manual-trust identity, loopback UDP 9203,
+static page, five-minute handshake review timeout, stdin commands, unlimited
+runtime and original public SHA-1/SHA-256 leaf fingerprint output are unchanged.
+
+[Native CA enrollment receipt](../fixtures/HISTORICAL_PEERS.md#blackberry-native-ca-enrollment) ·
+[Provisioned lifecycle receipt](../fixtures/HISTORICAL_PEERS.md#blackberry-provisioned-trust-reconnect-lifecycle) ·
+[Host validation](lab/TESTING.md#strict-runner-host-tests-and-operator-check)
+
 ## Direct WinWAP compatibility test
 
 `wire::WirePeer::legacy_winwap_server` explicitly selects the anonymous RSA,

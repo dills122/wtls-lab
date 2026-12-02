@@ -58,6 +58,31 @@ impl Session {
     }
 }
 
+/// WSP's short-integer content type 0x18 is encoded as 0x98. The body is
+/// exactly the public native CA certificate, with no envelope or PEM data.
+pub(super) fn enrollment_reply(payload: &[u8], ca: &[u8]) -> Option<Vec<u8>> {
+    let mut reply = match payload {
+        [0x08 | 0x0a, high, low, flags, 0x01, ..] if flags & 0x03 == 2 => {
+            return Some(vec![0x16, high | 0x80, *low, 0x02, 1, 0, 0]);
+        }
+        [0x08 | 0x0a, high, low, flags, 0x40, rest @ ..]
+            if flags & 0x03 == 2 && valid_get(rest) =>
+        {
+            vec![0x16, high | 0x80, *low, 0x04, 0x20, 0x01, 0x98]
+        }
+        [tid, 0x40, rest @ ..] if valid_get(rest) => vec![*tid, 0x04, 0x20, 0x01, 0x98],
+        _ => return None,
+    };
+    reply.extend_from_slice(ca);
+    Some(reply)
+}
+
+// This small responder accepts one-octet URI lengths and one-PDU requests,
+// matching the lab page responder. Larger WTP SAR transfers are out of scope.
+fn valid_get(bytes: &[u8]) -> bool {
+    matches!(bytes, [length, rest @ ..] if *length > 0 && *length < 128 && rest.len() >= usize::from(*length))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

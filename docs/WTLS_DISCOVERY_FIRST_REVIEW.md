@@ -31,6 +31,8 @@ The search did not find a self-serve gateway verified to select authenticated
 RSA (8), 3DES-CBC-EDE (6), and full SHA (3) with a native RSA leaf, null
 compression, and explicit UDP sequence numbers. The independent client-side
 interop gate stays open.
+[Candidate screen](HISTORICAL_AUTHENTICATED_GATEWAY_SCREENING.md) ·
+[NowWAP Secure evidence](NOWWAP_SECURE_RESEARCH.md)
 
 | Candidate | Result |
 | --- | --- |

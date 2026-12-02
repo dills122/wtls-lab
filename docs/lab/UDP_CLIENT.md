@@ -94,6 +94,10 @@ close replies on the retired connection's socket. This makes no same-tuple
 recovery claim. Keep the server/cache process alive. Connection close retains
 the session; no secrets are saved to disk.
 
+When using the plain-UDP backend, start a fresh backend process before this
+client invocation. Keep that same backend running through both connections
+inside `resume`; its TIDs increase from 1 to 2 within the invocation.
+
 `--hold-ms N` keeps the final connection open after fetching, processes repeated
 Results, then closes it. The whole-run `--deadline-ms` includes CA loading,
 handshakes, retries, hold and close. Durations are bounded to one day;
@@ -132,8 +136,17 @@ preserving outstanding Results. Completed entries can be evicted; evicted
 TIDs cannot execute again. TIDs must increase without wrapping for the life
 of a backend peer. A pending Result is retransmitted with RID at one-second
 intervals, at most three times, until a matching Ack arrives; otherwise a
-timeout line is emitted. The whole process exits at its deadline. Use a
-fresh backend for an independent counter run.
+timeout line is emitted. The whole process exits at its deadline.
+
+**Run one client invocation per backend process.** Each new client process
+restarts its TIDs at 1. A gateway can reuse one forwarding source tuple across
+client runs, so the backend cannot distinguish the new run from old
+transactions: cached TIDs can return old Results, changed Invokes are ignored,
+and evicted lower TIDs are rejected. This bounded responder does not implement
+responder-side TID verification/reset for a new client run. Stop/reap and
+restart the backend before every separate `wtls-udp-client` command, including
+between `fetch 40` and `resume`. Keep the gateway and its WTLS session cache
+alive; restarting the backend does not require restarting that gateway.
 
 ## Evidence and exit codes
 
@@ -194,6 +207,8 @@ between the two client invocations. The gateway must serve `leaf.wtls` with
 `leaf-key.pem`, and forward its decrypted datagrams to the backend listener.
 Configure that gateway separately; the commands below create no gateway.
 Each trace path must be new because capture creation is exclusive.
+The helper waits for backend readiness. The two client invocations use fresh
+backend processes and separate backend logs; the gateway stays running.
 
 ```sh
 set -o pipefail
@@ -205,9 +220,24 @@ target/debug/wtls-udp-lab generate --out-dir "$LAB_DIR" \
   --leaf-bits 1024 --ca-bits 2048 --subject gateway.lab.invalid \
   2>&1 | tee "$EVIDENCE_DIR/identity.log"
 
-target/debug/wtls-udp-backend --listen 127.0.0.1:9201 --deadline-ms 180000 \
-  > "$EVIDENCE_DIR/backend.log" 2>&1 &
-backend_pid=$!
+start_backend() {
+  backend_log=$1
+  target/debug/wtls-udp-backend --listen 127.0.0.1:9201 --deadline-ms 180000 \
+    > "$backend_log" 2>&1 &
+  backend_pid=$!
+  for attempt in {1..100}; do
+    if grep -q '^backend=listening ' "$backend_log"; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  cat "$backend_log"
+  kill "$backend_pid" 2>/dev/null || true
+  wait "$backend_pid" || true
+  return 1
+}
+
+start_backend "$EVIDENCE_DIR/backend-fetch-40.log" || exit 1
 
 target/debug/wtls-udp-client fetch 40 \
   --gateway 127.0.0.1:9203 --ca-cert "$LAB_DIR/ca.wtls" \
@@ -215,6 +245,10 @@ target/debug/wtls-udp-client fetch 40 \
   --timeout-ms 1000 --retries 3 --deadline-ms 60000 \
   --trace "$EVIDENCE_DIR/fetch-40.trace" \
   2>&1 | tee "$EVIDENCE_DIR/fetch-40.log"
+
+kill "$backend_pid"
+wait "$backend_pid" || true
+start_backend "$EVIDENCE_DIR/backend-resume.log" || exit 1
 
 target/debug/wtls-udp-client resume \
   --gateway 127.0.0.1:9203 --ca-cert "$LAB_DIR/ca.wtls" \
@@ -237,9 +271,10 @@ to the console and log. Check each command's exit status. Save the gateway's
 own Finished-verification evidence alongside these files. Public fingerprints,
 suite IDs, session ID hex/length, per-request TIDs/results/counters, both
 directions' record sequence numbers, and the local Finished verification flag
-are in the client logs. `backend.log` supplies separate received-Ack evidence.
-Do not use `--expect-counter` across these two runs unless the backend counter
-context is reset appropriately; its counter may already have advanced by 40.
+are in the client logs. `backend-fetch-40.log` and `backend-resume.log` supply
+separate received-Ack evidence. The commands omit `--expect-counter` because
+gateways may use different forwarding tuples for the two connections inside
+`resume`; counters are per backend peer, while client TIDs keep increasing.
 
 ## Host verification
 

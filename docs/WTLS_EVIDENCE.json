@@ -484,6 +484,21 @@
         ],
         "scope": "Exact Ruflo review and 160 Rust tests. An occupied inbound UDP tuple stages an eligible cached session and preserves incumbent traffic until the resumed candidate opens. A first prefixed close keeps the incumbent serving traffic and applies the requested cache scope."
       }
+    },
+    {
+      "id": "WTLS-CL-RUST-CLIENT-KWTLS-LAB",
+      "workItem": "DQ-03",
+      "status": "verified",
+      "source": "Live Rust client / lab-patched KWTLS 1.0.3 observation on the supported WAP-199 UDP profile",
+      "statement": "The Rust client completed full handshakes and refresh against a lab-patched historical KWTLS gateway on RSA (8), 3DES-CBC-EDE (6), full SHA (3), a native RSA leaf, null compression and explicit UDP sequences.",
+      "evidence": {
+        "testedCommit": "cdfece90394a41857dbf735c71159cdf4e76fcf8",
+        "provenance": "fixtures/HISTORICAL_PEERS.md",
+        "fixture": "fixtures/rust-client-kwtls-3des-full.trace",
+        "captureSha256": "48511a7a5dd2a13650e3fdfd36c736c336f1b2f50b13924abda66ab5f8378f73",
+        "peerObservation": "Three clean full-handshake and three refresh runs passed; all 120 refresh responses and backend Acks matched. The client verified the leaf and server Finished. ID hex 31 (one byte) was preserved. Resumption separately failed before ServerHello because the private 3DES selector excludes the abbreviated path.",
+        "scope": "One lab-patched independent protocol implementation with shared OpenSSL primitives. KWTLS discards the client Finished comparison result; remote client Finished verification is unobservable, with protected request/response/Ack flow supplying the server endpoint evidence. Stock independent gateway and both-role claims remain open; DQ-03 is not closed. Fixture record maps, refresh and negative/failure traces are documented in the provenance note."
+      }
     }
   ]
 }

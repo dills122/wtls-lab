@@ -52,7 +52,7 @@ fn algorithm_alert_checks_admission_before_cache_access() {
     });
     let mut fragment = encode_handshake(&Message::ClientHello {
         random: [1; 16],
-        resume: Some(SessionId(*b"old-id!!")),
+        resume: Some(SessionId::from_array(*b"old-id!!")),
     })
     .unwrap();
     fragment[3] = 2;

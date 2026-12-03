@@ -4,8 +4,8 @@ use wtls_lab::handshake::{
     HandshakeKind, Message, RetryPolicy, Role, SessionId, Status,
 };
 
-const FIRST: SessionId = SessionId(*b"first-id");
-const SECOND: SessionId = SessionId(*b"other-id");
+const FIRST: SessionId = SessionId::from_array(*b"first-id");
+const SECOND: SessionId = SessionId::from_array(*b"other-id");
 const CLIENT_RANDOM: [u8; 16] = [1; 16];
 const SERVER_RANDOM: [u8; 16] = [2; 16];
 

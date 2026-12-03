@@ -11,6 +11,9 @@ mod report;
 mod session;
 
 #[cfg(test)]
+mod session_id_tests;
+
+#[cfg(test)]
 mod alert_tests;
 #[cfg(test)]
 mod algorithm_alert_tests;
@@ -931,7 +934,9 @@ impl WirePeer {
                 fresh = cache.fresh_id(fresh, offered, monotonic_ms)?;
             } else {
                 while Some(fresh) == offered {
-                    rand_bytes(&mut fresh.0)?;
+                    let mut bytes = [0; 8];
+                    rand_bytes(&mut bytes)?;
+                    fresh = SessionId::from(bytes);
                 }
             }
             *self
@@ -947,6 +952,17 @@ impl WirePeer {
     }
 
     fn cache_full_session(&mut self, id: SessionId, monotonic_ms: u64) -> Result<(), WireError> {
+        if id.is_empty() {
+            // A verified full handshake without a resumable ID replaces the
+            // client's previous offer, but cannot retire a newer cache entry.
+            if matches!(self.side, Side::Client(_))
+                && let Some(previous) = self.session.take()
+                && let Some(mut cache) = self.lock_cache()?
+            {
+                cache.invalidate(&previous);
+            }
+            return Ok(());
+        }
         let Some(mut cache) = self.lock_cache()? else {
             return Ok(());
         };
@@ -1210,13 +1226,9 @@ impl WirePeer {
         monotonic_ms: u64,
     ) -> Result<(Message, ServerSelection, Option<Traffic>), WireError> {
         let hello = decode_server_hello(fragment)?;
-        let id = SessionId(
-            hello
-                .session_id
-                .try_into()
-                .map_err(|_| WireError::UnsupportedProfile)?,
-        );
-        let cached = if Some(id) == self.handshake.cached_session() {
+        let id =
+            SessionId::try_from(hello.session_id).map_err(|_| WireError::UnsupportedProfile)?;
+        let cached = if !id.is_empty() && Some(id) == self.handshake.cached_session() {
             let offered = self.session.as_ref().and_then(Weak::upgrade);
             Some(
                 self.find_session(Some(id), monotonic_ms)?
@@ -1478,7 +1490,7 @@ fn server_parameters(now: u32) -> Result<([u8; 16], SessionId), WireError> {
     }
     let mut session = [0; 8];
     rand_bytes(&mut session)?;
-    Ok((random(now)?, SessionId(session)))
+    Ok((random(now)?, SessionId::from_array(session)))
 }
 
 fn random(now: u32) -> Result<[u8; 16], WireError> {

@@ -136,7 +136,9 @@ impl ClientHello<'_> {
     }
 
     pub(super) fn offered_session(&self) -> Option<SessionId> {
-        self.session_id.try_into().ok().map(SessionId)
+        SessionId::try_from(self.session_id)
+            .ok()
+            .filter(|id| !id.is_empty())
     }
 }
 
@@ -433,7 +435,6 @@ pub fn decode_handshake(bytes: &[u8]) -> Result<Message, WireError> {
         1 => {
             let hello = parse_client_hello(body)?;
             if hello.version != VERSION
-                || !matches!(hello.session_id.len(), 0 | 8)
                 || hello.key_exchanges != [RSA_OFFER]
                 || !hello.trusted_keys.is_empty()
                 || hello.cipher_suites != [[TRIPLE_DES, SHA]]
@@ -443,7 +444,7 @@ pub fn decode_handshake(bytes: &[u8]) -> Result<Message, WireError> {
             {
                 return Err(WireError::UnsupportedProfile);
             }
-            let resume = hello.session_id.try_into().ok().map(SessionId);
+            let resume = hello.offered_session();
             return Ok(Message::ClientHello {
                 random: hello.random,
                 resume,
@@ -451,12 +452,8 @@ pub fn decode_handshake(bytes: &[u8]) -> Result<Message, WireError> {
         }
         2 => {
             let hello = parse_server_hello(body)?;
-            let session = SessionId(
-                hello
-                    .session_id
-                    .try_into()
-                    .map_err(|_| WireError::UnsupportedProfile)?,
-            );
+            let session =
+                SessionId::try_from(hello.session_id).map_err(|_| WireError::UnsupportedProfile)?;
             let [bulk_cipher, mac] = hello.cipher_suite;
             if hello.version != VERSION
                 || hello.key_exchange_index != 1
@@ -517,8 +514,8 @@ pub(super) fn decode_legacy_client_key_exchange(
 fn write_session(out: &mut Vec<u8>, session: Option<SessionId>) {
     match session {
         Some(id) => {
-            out.push(8);
-            out.extend_from_slice(&id.0);
+            out.push(id.len() as u8);
+            out.extend_from_slice(id.as_bytes());
         }
         None => out.push(0),
     }

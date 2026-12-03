@@ -737,7 +737,7 @@ fn handshake_codec_preserves_the_session_id_and_finished_bytes() {
     for message in [
         Message::ServerHello {
             random: [1; 16],
-            session: SessionId(*b"echo-lab"),
+            session: SessionId::from_array(*b"echo-lab"),
         },
         Message::Finished([0xd2; 12]),
         Message::ServerHelloDone,

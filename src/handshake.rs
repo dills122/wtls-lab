@@ -29,8 +29,70 @@ pub enum Status {
     Closed,
 }
 
+/// An opaque WAP-199 session ID of zero through eight bytes.
+/// Empty IDs indicate that the session cannot be resumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SessionId {
+    bytes: [u8; 8],
+    length: u8,
+}
+
+/// A session ID exceeded the WAP-199 eight-byte bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SessionId(pub [u8; 8]);
+pub struct SessionIdTooLong {
+    pub length: usize,
+}
+
+impl fmt::Display for SessionIdTooLong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "session ID length {} exceeds eight bytes", self.length)
+    }
+}
+
+impl Error for SessionIdTooLong {}
+
+impl SessionId {
+    /// Construct an eight-byte ID, including in const contexts.
+    pub const fn from_array(bytes: [u8; 8]) -> Self {
+        Self { bytes, length: 8 }
+    }
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len()]
+    }
+
+    pub const fn len(&self) -> usize {
+        self.length as usize
+    }
+
+    pub const fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+}
+
+impl From<[u8; 8]> for SessionId {
+    fn from(bytes: [u8; 8]) -> Self {
+        Self::from_array(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for SessionId {
+    type Error = SessionIdTooLong;
+
+    fn try_from(value: &[u8]) -> Result<Self, Self::Error> {
+        if value.len() > 8 {
+            return Err(SessionIdTooLong {
+                length: value.len(),
+            });
+        }
+        let mut bytes = [0; 8];
+        bytes[..value.len()].copy_from_slice(value);
+        Ok(Self {
+            bytes,
+            length: value.len() as u8,
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetryPolicy {
@@ -247,7 +309,7 @@ impl Handshake {
         if !matches!(self.state, State::Idle) {
             return Err(HandshakeError::InvalidState);
         }
-        self.cached_session = cached;
+        self.cached_session = cached.filter(|id| !id.is_empty());
         Ok(())
     }
 
@@ -255,7 +317,7 @@ impl Handshake {
         Self {
             config,
             state: State::Idle,
-            cached_session,
+            cached_session: cached_session.filter(|id| !id.is_empty()),
         }
     }
 
@@ -414,7 +476,7 @@ impl Handshake {
                 }
                 for action in &actions {
                     if let Action::Established { session, .. } = action {
-                        self.cached_session = Some(*session);
+                        self.cached_session = Some(*session).filter(|id| !id.is_empty());
                     }
                 }
                 if let Some(scope) = close {
@@ -506,9 +568,11 @@ fn server_hello(
     };
 
     let (kind, session) = match resume {
-        Some(id) if Some(*id) == cached => (HandshakeKind::Resumed, *id),
+        Some(id) if !id.is_empty() && Some(*id) == cached => (HandshakeKind::Resumed, *id),
         _ => {
-            if Some(fresh_session) == *resume || Some(fresh_session) == cached {
+            if !fresh_session.is_empty()
+                && (Some(fresh_session) == *resume || Some(fresh_session) == cached)
+            {
                 return Err(HandshakeError::SessionIdCollision);
             }
             (HandshakeKind::Full, fresh_session)
@@ -560,7 +624,7 @@ fn client_hello_response(
             Message::ServerHello { session, .. },
             Message::Certificate(_),
             Message::ServerHelloDone,
-        ] if Some(*session) != *resume => {
+        ] if session.is_empty() || Some(*session) != *resume => {
             transcript.extend_from_slice(incoming);
             let exchange = Message::ClientKeyExchange(key_exchange.to_vec());
             transcript.push(exchange.clone());
@@ -582,7 +646,7 @@ fn client_hello_response(
             server_hello @ Message::ServerHello { session, .. },
             Message::ChangeCipherSpec,
             peer_finished @ Message::Finished(proof),
-        ] if Some(*session) == *resume => {
+        ] if !session.is_empty() && Some(*session) == *resume => {
             transcript.push(server_hello.clone());
             verify_finished(finished, Role::Server, &transcript, proof)?;
             transcript.push(peer_finished.clone());
@@ -916,5 +980,32 @@ impl ReplayWindow {
         }
         self.received |= mask;
         true
+    }
+}
+
+#[cfg(test)]
+mod session_id_tests {
+    use super::*;
+
+    #[test]
+    fn unused_storage_is_canonical_and_empty_cached_ids_are_not_offered() {
+        for length in 0..=8 {
+            let id = SessionId::try_from(&[0xff; 8][..length]).unwrap();
+            assert_eq!(&id.bytes[length..], &[0; 8][..8 - length]);
+        }
+        let empty = SessionId::try_from(&[][..]).unwrap();
+        let mut client = Handshake::client(
+            RetryPolicy {
+                timeout_ms: NonZeroU64::MIN,
+                max_retries: 0,
+            },
+            vec![],
+            Some(empty),
+        );
+        assert_eq!(client.cached_session(), None);
+        assert!(matches!(client.start([1; 16], 0).unwrap().as_slice(),
+            [Action::Send(messages)] if matches!(messages.as_slice(), [Message::ClientHello { resume: None, .. }])));
+        let server = Handshake::server(empty, [2; 16], vec![], Some(empty));
+        assert_eq!(server.cached_session(), None);
     }
 }

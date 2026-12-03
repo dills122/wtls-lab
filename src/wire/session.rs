@@ -110,6 +110,9 @@ impl SessionCache {
         monotonic_ms: u64,
     ) -> Option<Arc<Session>> {
         self.expire(monotonic_ms);
+        if id.is_some_and(|id| id.is_empty()) {
+            return None;
+        }
         self.entries
             .iter()
             .rev()
@@ -129,12 +132,17 @@ impl SessionCache {
     ) -> Result<SessionId, WireError> {
         self.expire(monotonic_ms);
         while Some(candidate) == offered || self.entries.iter().any(|entry| entry.id == candidate) {
-            rand_bytes(&mut candidate.0)?;
+            let mut bytes = [0; 8];
+            rand_bytes(&mut bytes)?;
+            candidate = SessionId::from(bytes);
         }
         Ok(candidate)
     }
 
     pub(super) fn insert(&mut self, entry: Arc<Session>) -> Result<(), WireError> {
+        if entry.id.is_empty() {
+            return Ok(());
+        }
         self.expire(entry.established_ms);
         if self.entries.iter().any(|existing| existing.id == entry.id) {
             return Err(HandshakeError::SessionIdCollision.into());

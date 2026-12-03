@@ -77,7 +77,7 @@ fn establish_full(
         client.receive(&send(&actions), at + 4).unwrap(),
         [WireAction::Established(HandshakeKind::Full)]
     );
-    SessionId(id.try_into().unwrap())
+    SessionId::from_array(id.try_into().unwrap())
 }
 
 pub(super) fn full(client: &mut WirePeer, server: &mut WirePeer, at: u64) -> SessionId {
@@ -92,7 +92,7 @@ pub(super) fn begin_resume(
     at: u64,
 ) -> Vec<u8> {
     let offer = send(&client.start(at).unwrap());
-    assert_eq!(offered_id(&offer), id.0);
+    assert_eq!(offered_id(&offer), id.as_bytes());
     let response = send(&server.receive(&offer, at + 1).unwrap());
     assert_eq!(server.status(), Status::Negotiating);
     let actions = client.receive(&response, at + 2).unwrap();
@@ -298,7 +298,7 @@ fn clear_alert_aborts_both_pending_resumption_roles_and_preserves_original_expir
     let mut client = clients.peer(NOW).unwrap();
     let mut server = servers.peer(NOW).unwrap();
     let offer = send(&client.start(10).unwrap());
-    assert_eq!(offered_id(&offer), id.0);
+    assert_eq!(offered_id(&offer), id.as_bytes());
     let flight = send(&server.receive(&offer, 11).unwrap());
     assert_eq!(crate::decode_datagram(&flight).unwrap().len(), 3);
     assert!(server.traffic.is_some());
@@ -536,7 +536,7 @@ fn application_batch_fatal_alert_revokes_the_session_and_disengages_only_its_rec
 
     let mut stale_client = clients.peer(NOW).unwrap();
     let offer = send(&stale_client.start(30).unwrap());
-    assert_eq!(offered_id(&offer), id.0);
+    assert_eq!(offered_id(&offer), id.as_bytes());
     assert_ne!(
         establish_full(
             &mut stale_client,

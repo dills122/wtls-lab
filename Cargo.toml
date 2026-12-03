@@ -2,6 +2,9 @@
 name = "wtls_lab"
 version = "0.1.0"
 edition = "2024"
+authors = ["Dylan Steele"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/dills122/wtls-lab"
 
 [dependencies]
 openssl = "0.10.81"

@@ -350,3 +350,130 @@ The [32-datagram secure trace](blackberry-7290-provisioned-lifecycle.trace)
 has SHA-256 `8ec6ac287601a2b14072590422e71185d3f46899ef73dfd9a489f2f3f0522442`.
 The UDP 9201/9203 capture has SHA-256
 `7e0692c1c7a4a2987adde5a0be22026f7f213b13c3b262b184eb4e4001214ac4`.
+
+
+## Rust client against lab-patched KWTLS 3DES
+
+On 2026-11-29, the Rust client from
+`cdfece90394a41857dbf735c71159cdf4e76fcf8` ran over host loopback UDP against
+an independent gateway implementation, historical KWTLS 1.0.3 with a
+**private lab patch**. The gateway forwarded decrypted WTP/WSP traffic to
+the Rust plain UDP backend. This is a qualified patched-peer result, not
+stock historical KWTLS 3DES support or a both-role interoperability claim.
+Client prerequisites are the SessionId follow-up in PR #4 and the client
+tools in PR #5 (stacked on PR #4).
+
+### Peer and build qualification
+
+The gateway used the portability adaptation and pinned static OpenSSL
+1.0.2u. The private 3DES patch adds a full-handshake RSA (8) / 3DES-CBC-EDE
+(6) / full SHA (3) selector, a three-key CBC helper and record dispatch.
+It leaves the inherited refresh, cache and Finished-comparison behavior
+unchanged and excludes the abbreviated path from the new selector. The
+patch, source excerpts and binaries are not included here. The optional
+eight-character session-ID variant was not used.
+
+| Executable used | SHA-256 |
+| --- | --- |
+| Primary KWTLS 3DES lab build | `3468fcdc185756e8dc5537c1f404e5e34fec15b224e28df19d3d999ff6899e56` |
+| Portability-only KWTLS DES baseline | `297584a344ab9d29063b65c4fbe170feebaf1beac47926343ed3516ce026691c` |
+| Rust UDP client | `17cb8fe1545c85b38da6deafda00dc77f26f1dba5ca461711b9cb9812ad035e3` |
+| Rust plain UDP backend | `1b72adb5230ba71ac852c374f4a11468b1e662da86f4a21ccf90587376709298` |
+| Rust strict UDP gateway / identity generator | `e2a934fae295bd545dc0962f6c7883eb557c96171dfcb85d2099f207161cc30e` |
+| Inspector | `cfd619b78426eead1038df15a31d9175ee0c6fbd15f02c89154162a75575d6e5` |
+
+The supported WAP-199 selection was RSA (8), 3DES-CBC-EDE (6), full SHA
+(3), null compression (0), explicit UDP sequence mode (2), and key refresh
+3 (eight records). A fresh native 2048-bit RSA CA signed a fresh native
+1024-bit RSA leaf for `gateway.lab.invalid`. The client was provisioned
+with that CA and exact expected subject. The public CA certificate SHA-256
+was `d8b39774238a1cfccd92aea36a44c2ace5505f41e0dc90337ca4745a001b71e2`;
+the native leaf SHA-256 was
+`1483e5f0f543c3aa6460e770a662e0f17a1cfbf2be351829b1d4af026b4bab7e`.
+The primary gateway issued hex ID `31`, length 1 (ASCII `1`), after each
+fresh process start. The client preserved those exact bytes without padding.
+
+### Captured exchanges and endpoint outcome
+
+The fixtures retain only timestamped UDP payloads and direction: public
+handshake fields and opaque protected records. They contain no host paths,
+private keys or raw gateway logs. The endpoint facts below were correlated
+with retained private client, gateway and backend receipts; the inspector
+does not decrypt records or independently verify Finished, MACs or WSP bodies.
+`E` numbers are datagram events. `R` numbers count every WTLS record in
+capture order, including multiple records in one datagram.
+
+The preliminary client-lane control against the strict Rust gateway passed
+`fetch 1` and `fetch 40`, with the gateway verifying Finished and the
+protected page acknowledgments. That repository-peer control is separate
+from the independent KWTLS results below. Each KWTLS invocation used a fresh
+gateway and backend; only the two connections within the resumption
+attempt shared a running gateway/cache.
+
+| Scenario and representative fixture | Outcome | Packets and records |
+| --- | --- | --- |
+| S1: [full handshake](rust-client-kwtls-3des-full.trace), `fetch 1` | Passed three clean attempts. The Rust library verified the provisioned leaf and server Finished. The backend received TID `0001`, returned counter 1, and matched its protected Ack; the client validated the protected response. | 8 datagrams, 13 records. E2/R2 selects the exact suite; E2/R3 carries the leaf. E3/R7 is client protected Finished; E4/R9 is server protected Finished. E5/R10, E6/R11 and E7/R12 carry the protected request, response and Ack. |
+| S2: [refresh](rust-client-kwtls-3des-refresh.trace), `fetch 40` | Passed three clean attempts, each on one connection with exactly one ClientHello and one ServerHello. All 120 responses and backend Acks validated across the three runs, without retries. Per run, backend counters increased exactly 1–40 and TIDs matched `0001`–`0028`; the client required the exact body counter. | 125 datagrams, 130 records in the representative trace. Application records R10–R129 have client seq 1–80 and server seq 1–40. There is no second handshake or sequence restart. Refresh boundary records are mapped below. |
+| C2: [baseline DES refusal](rust-client-kwtls-3des-negative-des.trace) | Passed as a negative control: client exit 1, no establishment or application flow. The baseline logged the selector failure and fatal alert. It did not select DES algorithm 5. | E1/R1 offers only 8/6/3. E2/R2 is a clear fatal level 3 `handshake-failure(40)` alert, seq 0. No ServerHello or certificate flight. |
+| S3: [resumption failure](rust-client-kwtls-3des-resume-fail.trace) | Separate failed result, client exit 1. The first full fetch and backend Ack passed; reconnect from a new UDP socket offered the cached ID `31`/1. KWTLS detected an abbreviated session but rejected the suite before ServerHello. No ID echo, abbreviated handshake, full fallback or second-connection application traffic followed. | 10 datagrams, 15 records. E1–E8/R1–R13 cover full fetch and protected Connection close (client seq 3). E9/R14 offers the ID at clear seq 0; E10/R15 is the first divergence, a clear fatal `handshake-failure(40)`, server seq 0. |
+
+The refresh locations are identical in all three successful 40-request runs:
+
+| Direction | Explicit sequences | Record ordinals | Datagram events |
+| --- | --- | --- | --- |
+| Client to gateway | 7 / 8 / 9 | R19 / R21 / R22 | E14 / E16 / E17 |
+| Gateway to client | 7 / 8 / 9 | R29 / R32 / R35 | E24 / E27 / E30 |
+| Client to gateway | 31 / 32 / 33 | R55 / R57 / R58 | E50 / E52 / E53 |
+| Gateway to client | 31 / 32 / 33 | R101 / R104 / R107 | E96 / E99 / E102 |
+
+KWTLS discards the result of its client Finished comparison
+(`wtls_server.c:1579` and `wtls_server.c:1699`). Its session-established log
+alone is not verification evidence. **Remote client Finished verification
+is unobservable**; successful protected request/response flow and the
+backend's matching TID/Ack provide the server-side endpoint proof used for
+this run. The client explicitly reports
+`server-finished=verified-by-library`, `client-finished=sent` and
+`remote-client-finished-verification=unobservable`. This does not establish
+that KWTLS enforces the client Finished comparison.
+
+The resumption failure is attributed to the lab patch's deliberate
+full-handshake-only selector, with high confidence: the gateway receipt
+records the cache hit and abbreviated-session detection, then the suite
+failure. The source path is `wtls_server.c:701–720`, `:753–762` and
+`:797–804`. The failure precedes certificate verification, key exchange,
+Finished and protected-record processing on the second connection. It does
+not indicate a short-ID, certificate-format or Rust-side failure. No
+selector tuning or alternate ID build was attempted.
+
+### Fixture hashes and limits
+
+| Fixture | SHA-256 |
+| --- | --- |
+| [rust-client-kwtls-3des-full.trace](rust-client-kwtls-3des-full.trace) | `48511a7a5dd2a13650e3fdfd36c736c336f1b2f50b13924abda66ab5f8378f73` |
+| [rust-client-kwtls-3des-refresh.trace](rust-client-kwtls-3des-refresh.trace) | `1879080ae9d568ee4b3f3179a4f73aeecf205fbc210828425b56da8a9cfc8da5` |
+| [rust-client-kwtls-3des-negative-des.trace](rust-client-kwtls-3des-negative-des.trace) | `4e2499fbc5a96322ea758c21f7d01fa80064a6da444939f14b3ae84206a7f223` |
+| [rust-client-kwtls-3des-resume-fail.trace](rust-client-kwtls-3des-resume-fail.trace) | `955cf70319c5cbd52352fcf5f9f8c65d71cda11798292f6119aeb48a59f309a9` |
+
+Inspect a fixture using the inspector from the tested client-tools tree:
+
+```sh
+wtls-inspect --timeline fixtures/rust-client-kwtls-3des-full.trace
+wtls-inspect --timeline fixtures/rust-client-kwtls-3des-refresh.trace
+wtls-inspect --timeline fixtures/rust-client-kwtls-3des-negative-des.trace
+wtls-inspect --timeline fixtures/rust-client-kwtls-3des-resume-fail.trace
+```
+
+The result supports this qualification:
+
+> Rust client interoperated with a lab-patched historical KWTLS 1.0.3 gateway on RSA (8), 3DES-CBC-EDE (6), full SHA (3), native RSA leaf, null compression, explicit UDP sequences.
+
+It covers one independent protocol implementation with private lab changes.
+Both endpoints use OpenSSL primitives: the Rust client linked OpenSSL 4
+libraries, while KWTLS linked static OpenSSL 1.0.2u. The protocol peers are
+independent; the primitive lineage is shared. This is not independent
+primitive validation, a stock gateway result, proof that KWTLS enforces
+client Finished, or a both-role qualification. Resumption remains failed
+for this build; resumed record and refresh behavior were not reached.
+Stock independent gateway coverage and broader both-role claims remain
+open in [DQ-03](../docs/WTLS_DISCOVERY_QUEUE.md#start-here). No loss,
+concurrency, arbitrary-profile or public-deployment claim is made.

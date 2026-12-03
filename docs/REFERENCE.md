@@ -15,6 +15,14 @@ cargo run --locked --bin wtls-inspect -- fixtures/winwap-client-hello.hex
 
 The library exposes `decode_record_envelope`, `wire::decode_client_hello` and `wire::decode_server_hello`. The wire peer enforces explicit sequencing through `decode_datagram`. The server uses `wire::decode_client_hello` for offer selection. `wire::decode_handshake` reads messages encoded for the fixed lab profile.
 
+## Strict client and plain UDP backend
+
+Use `wtls-udp-client fetch N` for repeated protected WTP/WSP GETs on one
+connection, or `resume` for a full fetch, Connection close, abbreviated
+handshake and another fetch. `wtls-udp-backend` serves a counted WML page over
+loopback plain UDP for a gateway's decrypted traffic. See the
+[CLI, evidence fields and host tests](lab/UDP_CLIENT.md).
+
 ## Handshake timeline
 
 ```sh
